@@ -8,7 +8,7 @@ import * as db from './store/db.js';
 import { dialog, h, replace, toast } from './ui/dom.js';
 import { views } from './ui/views.js';
 import { icon } from './ui/icons.js';
-import { busyLine, closeSheet, haptic, playEnter, setHaptics } from './ui/motion.js';
+import { busyLine, closeSheet, playEnter } from './ui/motion.js';
 import { CONFIG } from './config.js';
 import * as drive from './drive.js';
 
@@ -29,7 +29,6 @@ import * as drive from './drive.js';
  * @property {Record<string, string>} [driveSeen]  Drive ファイル ID → 取り込んだ版（md5）
  * @property {string} [driveSyncedAt]
  * @property {'cash'|'use'} [basis]  家計簿の集計基準（既定は使った日 = use）
- * @property {boolean} [haptics]  触ったときの振動（既定はオン）
  */
 
 /** @type {AppState} */
@@ -49,7 +48,6 @@ function clientId() {
 /** @param {Settings} s */
 async function saveSettings(s) {
   state.settings = s;
-  setHaptics(s.haptics !== false);
   await db.setKV('settings', s);
   if (clientId()) drive.loadGis().catch(() => {});
   render();
@@ -70,10 +68,7 @@ async function syncDrive() {
     await drive.getToken(id); // ポップアップを開くため最初に呼ぶ
     toast('Drive を確認しています…');
     const r = await drive.fetchNewFiles({ folderId: state.settings.driveFolderId, folderName: CONFIG.driveFolderName, seen: state.settings.driveSeen ?? {} });
-    if (r.items.length) {
-      await importTexts(r.items);
-      haptic('success');
-    }
+    if (r.items.length) await importTexts(r.items);
     else toast(`新しいファイルはありません（フォルダ内 ${r.total}ファイル）`);
     await saveSettings({ ...state.settings, driveSeen: r.seen, driveSyncedAt: new Date().toISOString() });
   } catch (e) {
@@ -243,7 +238,6 @@ async function load() {
   state.user = { ...emptyUserState(), dismissed: {}, ...((await db.getKV('user')) ?? {}) };
   state.budgets = (await db.getKV('budgets')) ?? {};
   state.settings = (await db.getKV('settings')) ?? {};
-  setHaptics(state.settings.haptics !== false);
   rebuild();
   render();
 }

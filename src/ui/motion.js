@@ -1,6 +1,6 @@
 // @ts-check
 /**
- * 手触りのための小さな動き：振動、数字のカウントアップ、画面の入り方、指についてくるスワイプ、引いて更新。
+ * 手触りのための小さな動き：数字のカウントアップ、画面の入り方、指についてくるスワイプ、引いて更新。
  * 端末で「視差効果を減らす」が設定されていれば、動きは出さない（操作はそのまま使える）。
  */
 import { h } from './dom.js';
@@ -8,24 +8,6 @@ import { h } from './dom.js';
 /** 動きを減らす設定か */
 export function reducedMotion() {
   return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-}
-
-let hapticsOn = true;
-/** 振動の有無（設定）。 @param {boolean} on */
-export function setHaptics(on) {
-  hapticsOn = on;
-}
-/**
- * 短い振動（対応端末のみ。iPhone の Safari は非対応のため何も起きない）。
- * @param {'tick'|'success'|'warn'} [kind]
- */
-export function haptic(kind = 'tick') {
-  if (!hapticsOn || !('vibrate' in navigator)) return;
-  try {
-    navigator.vibrate(kind === 'success' ? [12, 40, 12] : kind === 'warn' ? [30] : 8);
-  } catch {
-    // 端末が拒否したときは何もしない
-  }
 }
 
 /** 前回表示した数値（カウントアップの起点） @type {Map<string, number>} */
@@ -180,7 +162,6 @@ export function pullToRefresh(el, onRefresh) {
     ind.style.height = `${dy}px`;
     ind.style.setProperty('--p', String(Math.min(1, dy / TH)));
     const ready = dy >= TH;
-    if (ready && !ind.classList.contains('ready')) haptic();
     ind.classList.toggle('ready', ready);
     /** @type {HTMLElement} */ (ind.lastChild).textContent = ready ? '離すと Drive から更新' : '下に引いて Drive から更新';
   }, { passive: true });

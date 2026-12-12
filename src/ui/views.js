@@ -3,7 +3,7 @@
 import { h, dialog, download, toast } from './dom.js';
 import { categoryIcon, categoryIconName, icon } from './icons.js';
 import { barChart, donut, hbars, lineChart, meter } from './charts.js';
-import { countUp, enteringBySwipe, followSwipe, haptic, pullToRefresh, setEnter, sheet } from './motion.js';
+import { countUp, enteringBySwipe, followSwipe, pullToRefresh, setEnter, sheet } from './motion.js';
 import {
   accountChanges, accountGroups, assetBreakdown, assetSeries, budgetKey, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, incomeOf, filterTx, latestAccounts, monthly, paypayAnalysis, pointSummary,
 } from '../core/analytics.js';
@@ -136,9 +136,9 @@ function periodControl(ctx, path, P) {
       : h(
       'div',
       { class: 'period-nav' },
-      h('button', { class: 'icon-btn', 'aria-label': `${PREV_NAME[P.scale]}へ`, disabled: P.key <= P.first, onclick: () => { haptic(); rememberVisibleCategory(); setEnter(-1); go(P.scale, shiftPeriod(P.scale, P.key, -1)); } }, icon('chevronLeft')),
+      h('button', { class: 'icon-btn', 'aria-label': `${PREV_NAME[P.scale]}へ`, disabled: P.key <= P.first, onclick: () => { rememberVisibleCategory(); setEnter(-1); go(P.scale, shiftPeriod(P.scale, P.key, -1)); } }, icon('chevronLeft')),
       h('span', { class: 'period-label', 'aria-live': 'polite' }, P.label),
-      h('button', { class: 'icon-btn', 'aria-label': '次へ', disabled: P.key >= P.last, onclick: () => { haptic(); rememberVisibleCategory(); setEnter(1); go(P.scale, shiftPeriod(P.scale, P.key, 1)); } }, icon('chevron')),
+      h('button', { class: 'icon-btn', 'aria-label': '次へ', disabled: P.key >= P.last, onclick: () => { rememberVisibleCategory(); setEnter(1); go(P.scale, shiftPeriod(P.scale, P.key, 1)); } }, icon('chevron')),
     ),
   );
 }
@@ -368,11 +368,6 @@ function more(ctx) {
       ),
     ),
     h(
-      'section',
-      { class: 'card basis' },
-      h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: ctx.state.settings.haptics !== false, onchange: (/** @type {Event} */ e) => ctx.saveSettings({ ...ctx.state.settings, haptics: /** @type {HTMLInputElement} */ (e.target).checked }) }), '触ったときに振動する（Android）'),
-    ),
-    h(
       'ul',
       { class: 'menu' },
       items.map(([p, label, ic, sub]) =>
@@ -569,7 +564,6 @@ function editTx(ctx, t) {
           if (memo.value.trim()) memos[t.id] = memo.value.trim();
           else delete memos[t.id];
           close();
-          haptic('success');
           await ctx.saveUser({ ...u, memos });
         },
       },
@@ -724,7 +718,6 @@ function analysis(ctx) {
     const sum = list.reduce((a, t) => a + (mode === 'expense' ? expenseOf(t) : incomeOf(t)), 0);
     document.querySelectorAll('.cat-row.selected').forEach((e) => e.classList.remove('selected'));
     row?.classList.add('selected');
-    haptic();
     sheet(`${P.label}・${sub ? `${category}／${sub}` : category}`, (close) => [
       h('p', { class: 'sheet-sum' }, `${list.length}件 `, h('strong', { class: 'money' }, formatYen(sum))),
       txGroups(ctx, list.slice(0, 200)),
@@ -864,7 +857,6 @@ function analysis(ctx) {
     canGo,
     peek: (dir) => periodLabel(P.scale, shiftPeriod(P.scale, P.key, dir)),
     onCommit: (dir) => {
-      haptic();
       rememberVisibleCategory();
       setEnter(dir);
       ctx.go('', { scale: P.scale, p: shiftPeriod(P.scale, P.key, dir) });
@@ -1090,7 +1082,6 @@ function budget(ctx) {
             const b = {};
             for (const { key, el } of inputs) if (Number(el.value) > 0) b[key] = Math.round(Number(el.value));
             await ctx.saveBudgets(b);
-            haptic('success');
             toast('目標を保存しました');
           },
         },
