@@ -296,7 +296,9 @@ function render() {
     console.error(e);
     replace(main, h('p', { class: 'error' }, `表示中にエラーが発生しました: ${e instanceof Error ? e.message : String(e)}`));
   }
-  window.scrollTo(0, path === lastPath ? keepY : 0); // 同じ画面内の切り替え（支出⇔収入など）ではスクロール位置を保つ
+  // 同じ画面内の切り替え（支出⇔収入など）は位置を保つ。「戻る」で来たときは前に見ていた位置へ戻す
+  const saved = history.state && typeof history.state.y === 'number' ? history.state.y : 0;
+  window.scrollTo(0, path === lastPath ? keepY : saved);
   lastPath = path;
 }
 
@@ -331,6 +333,16 @@ async function main() {
     document.body.textContent = 'このアプリは埋め込み表示できません。';
     return;
   }
+  // 画面ごとのスクロール位置を履歴に覚えておき、「戻る」で元の位置に戻れるようにする
+  if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+  let pending = 0;
+  window.addEventListener('scroll', () => {
+    if (pending) return;
+    pending = window.setTimeout(() => {
+      pending = 0;
+      history.replaceState({ ...(history.state ?? {}), y: window.scrollY }, '');
+    }, 150);
+  }, { passive: true });
   window.addEventListener('hashchange', render);
   setupDrop();
   try {
