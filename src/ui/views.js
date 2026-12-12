@@ -612,6 +612,9 @@ function rememberVisibleCategory() {
   keepCat = null;
   const bar = document.querySelector('.period.sticky');
   const limit = bar ? bar.getBoundingClientRect().bottom : 0;
+  // 一覧を読んでいるとき（一覧の見出しが期間バーの下に隠れたとき）だけ合わせる。上のほうを見ているときは位置を動かさない
+  const head = document.querySelector('.cat-head');
+  if (!head || head.getBoundingClientRect().bottom > limit) return;
   for (const el of document.querySelectorAll('.cat-row[data-cat]')) {
     const r = el.getBoundingClientRect();
     if (r.bottom > limit + 4) {
@@ -624,12 +627,15 @@ function rememberVisibleCategory() {
   }
 }
 
-/** 描画後、覚えたカテゴリ行（なければその大分類）を同じ位置へスクロールする。 */
-function restoreVisibleCategory() {
+/**
+ * 描画直後（画面に出る前）に、覚えたカテゴリ行（なければその大分類）を同じ位置へスクロールする。
+ * 一度ずれた位置が見えてから直すと画面が震えて見えるため、app.js の描画処理から同期で呼ぶ。
+ */
+export function afterRender() {
   const k = keepCat;
   keepCat = null;
   if (!k) return;
-  requestAnimationFrame(() => {
+  {
     const rows = /** @type {HTMLElement[]} */ ([...document.querySelectorAll('.cat-row[data-cat]')]);
     const parent = k.key.split('::')[0];
     const same = rows.find((x) => x.dataset.cat === k.key);
@@ -643,7 +649,7 @@ function restoreVisibleCategory() {
     const root = /** @type {HTMLElement|null} */ (el.closest('.stack'));
     if (lack > 0 && root) root.style.paddingBottom = `${Math.ceil(lack)}px`;
     window.scrollTo(0, y);
-  });
+  }
 }
 
 /** 目標を超えた光を出したカテゴリ（同じ期間で何度も光らせない） @type {Set<string>} */
@@ -863,7 +869,6 @@ function analysis(ctx) {
     },
   });
   if (ctx.clientId()) pullToRefresh(root, () => ctx.syncDrive());
-  restoreVisibleCategory();
   return root;
 }
 

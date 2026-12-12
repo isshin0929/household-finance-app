@@ -6,7 +6,7 @@ import { sha256Hex } from './core/util.js';
 import { isBackup, isEncryptedBackup, readBackup } from './core/backup.js';
 import * as db from './store/db.js';
 import { dialog, h, replace, toast } from './ui/dom.js';
-import { views } from './ui/views.js';
+import { afterRender, views } from './ui/views.js';
 import { icon } from './ui/icons.js';
 import { busyLine, closeSheet, playEnter } from './ui/motion.js';
 import { CONFIG } from './config.js';
@@ -303,6 +303,7 @@ function render() {
   // 同じ画面内の切り替え（支出⇔収入など）は位置を保つ。「戻る」で来たときは前に見ていた位置へ戻す
   const saved = history.state && typeof history.state.y === 'number' ? history.state.y : 0;
   window.scrollTo(0, path === lastPath ? keepY : saved);
+  afterRender();
   playEnter(main, path === lastPath);
   lastPath = path;
 }
