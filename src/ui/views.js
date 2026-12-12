@@ -1,6 +1,7 @@
 // @ts-check
 /** 画面群。すべて ctx（状態と操作）を受け取って DOM を返す純粋な描画関数。 */
 import { h, dialog, download, toast } from './dom.js';
+import { icon } from './icons.js';
 import { barChart, donut, hbars, lineChart, meter } from './charts.js';
 import {
   assetSeries, budgetUsage, compare, daily, detectFixedCosts, detectRecurring, expenseOf, filterTx, latestAccounts, monthly, paypayAnalysis, pointSummary,
@@ -96,34 +97,83 @@ function dashboard(ctx) {
   const m = latestMonth(ctx);
   const cur = months.get(m);
   const reviews = ctx.openReviews();
+  const latestDay = L.transactions[0]?.date ?? '';
+  const dayExpense = L.transactions.filter((t) => t.date === latestDay).reduce((a, t) => a + expenseOf(t), 0);
+  const top = cur ? [...cur.byCategory.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3) : [];
+  const recent = series.slice(-13);
+  return h(
+    'div',
+    { class: 'home' },
+    cur
+      ? h(
+          'a',
+          { class: 'hero', href: `#/analysis?month=${m}` },
+          h('span', { class: 'hero-label' }, `${monthLabel(m)}の収支`),
+          h('span', { class: 'hero-value' }, formatSignedYen(cur.net)),
+          h(
+            'span',
+            { class: 'hero-foot' },
+            h('span', null, h('small', null, '収入'), formatYen(cur.income)),
+            h('span', null, h('small', null, '支出'), formatYen(cur.expense)),
+          ),
+          latestDay ? h('span', { class: 'hero-sub' }, `${Number(latestDay.slice(5, 7))}/${Number(latestDay.slice(8, 10))} の支出 ${formatYen(dayExpense)}`) : null,
+        )
+      : null,
+    top.length
+      ? h(
+          'section',
+          { class: 'card' },
+          h('div', { class: 'card-head' }, h('h2', null, '支出の多いカテゴリ'), h('a', { href: `#/analysis?month=${m}` }, 'すべて')),
+          h(
+            'ul',
+            { class: 'rank' },
+            top.map(([c, v]) =>
+              h(
+                'li',
+                null,
+                h('a', { href: `#/tx?month=${m}&category=${encodeURIComponent(c)}&kind=expense` }, h('span', null, c), h('span', { class: 'money' }, formatYen(v))),
+                h('div', { class: 'bar-track thin' }, h('div', { class: 'bar-fill', style: { width: `${(v / top[0][1]) * 100}%` } })),
+              ),
+            ),
+          ),
+        )
+      : null,
+    last
+      ? h(
+          'section',
+          { class: 'card' },
+          h('div', { class: 'card-head' }, h('h2', null, '資産推移'), h('a', { href: '#/assets' }, '詳しく')),
+          h('div', { class: 'stat-row' }, stat('純資産', h('span', null, formatYen(last.net))), recent.length > 1 ? stat('1年前から', money(last.net - recent[0].net)) : null),
+          recent.length > 1
+            ? lineChart({
+                title: '純資産の推移',
+                width: 340,
+                height: 180,
+                labels: recent.map((x) => x.date.slice(2, 7).replace(/-/g, '/')),
+                series: [{ name: '純資産', color: 'var(--accent)', values: recent.map((x) => x.net) }],
+              })
+            : null,
+        )
+      : null,
+    reviews.length ? h('a', { class: 'notice', href: '#/review' }, h('span', null, `要確認が ${reviews.length} 件あります`), icon('chevron')) : null,
+  );
+}
+
+/** @param {string} label @param {Node} value */
+function stat(label, value) {
+  return h('div', { class: 'stat' }, h('span', { class: 'stat-label' }, label), h('span', { class: 'stat-value' }, value));
+}
+
+// ======================= 資産 =======================
+/** @param {Ctx} ctx */
+function assets(ctx) {
+  const L = ctx.state.ledger;
+  if (!ctx.state.files.length) return empty(ctx);
+  const series = assetSeries(L.balances);
   const accounts = latestAccounts(L.balances);
   return h(
     'div',
     { class: 'stack' },
-    ctx.clientId()
-      ? h(
-          'div',
-          { class: 'toolbar' },
-          h('button', { onclick: () => ctx.syncDrive() }, 'Drive から更新'),
-          ctx.state.settings.driveSyncedAt ? h('span', { class: 'hint' }, `前回 ${new Date(ctx.state.settings.driveSyncedAt).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`) : null,
-        )
-      : null,
-    reviews.length
-      ? h('a', { class: 'notice', href: '#/review' }, h('span', { 'aria-hidden': 'true' }, '▲ '), `要確認が ${reviews.length} 件あります（チャージ・カード引き落としの対応付けなど）`)
-      : null,
-    last
-      ? card(
-          `資産（${last.date} 時点）`,
-          h('div', { class: 'tiles' }, tile('純資産', money(last.net, { signed: false })), tile('総資産', formatYen(last.assets)), tile('負債', formatYen(last.liabilities))),
-        )
-      : null,
-    cur
-      ? card(
-          `${monthLabel(m)}の収支`,
-          h('div', { class: 'tiles' }, tile('収入', money(cur.income)), tile('支出', money(-cur.expense)), tile('収支', money(cur.net))),
-          h('p', { class: 'more' }, h('a', { href: `#/analysis?month=${m}` }, '内訳を見る →')),
-        )
-      : null,
     series.length
       ? card(
           '資産推移',
@@ -158,6 +208,29 @@ function dashboard(ctx) {
           ),
         )
       : null,
+  );
+}
+
+// ======================= その他 =======================
+/** @param {Ctx} ctx */
+function more(ctx) {
+  const n = ctx.openReviews().length;
+  /** @type {[string, string, string, string|null][]} */
+  const items = [
+    ['paypay', 'PayPay', 'card', '店別ランキング・支払い方法・カード照合'],
+    ['assets', '資産', 'wallet', '資産推移・口座別残高'],
+    ['calendar', 'カレンダー', 'calendar', '日別の収入・支出'],
+    ['budget', '予算', 'target', 'カテゴリ別の月予算'],
+    ['fixed', '固定費', 'repeat', '毎月の固定費・定期支出'],
+    ['review', '要確認', 'alert', n ? `${n}件` : 'なし'],
+    ['data', 'データ', 'database', '取り込み・Drive・バックアップ'],
+  ];
+  return h(
+    'ul',
+    { class: 'menu' },
+    items.map(([p, label, ic, sub]) =>
+      h('li', null, h('a', { href: `#/${p}` }, h('span', { class: 'menu-icon' }, icon(ic)), h('span', { class: 'menu-label' }, label, sub ? h('small', null, sub) : null), p === 'review' && n ? h('span', { class: 'badge' }, String(n)) : null, icon('chevron'))),
+    ),
   );
 }
 
@@ -215,36 +288,36 @@ function transactions(ctx) {
       opts.map(([v, l]) => h('option', { value: v, selected: params.get(key) === v }, l)),
     );
 
+  const activeFilters = ['from', 'to', 'month', 'account', 'category', 'kind', 'source', 'min', 'max'].filter((k) => params.get(k)).length;
   const totalIn = list.reduce((s, t) => s + (t.kind === 'income' ? t.amount : 0), 0);
   const totalOut = list.reduce((s, t) => s + expenseOf(t), 0);
   return h(
     'div',
     { class: 'stack' },
-    card(
-      '絞り込み',
+    h(
+      'section',
+      { class: 'card' },
+      h('div', { class: 'search' }, input('q', { type: 'search', placeholder: '店名・内容・メモで検索', 'aria-label': 'キーワード' })),
       h(
-        'div',
-        { class: 'filters' },
-        h('label', null, '開始', input('from', { type: 'date' })),
-        h('label', null, '終了', input('to', { type: 'date' })),
-        select('account', '口座', accounts.map((a) => /** @type {[string, string]} */ ([a, a]))),
-        select('category', 'カテゴリ', [...cats.keys(), '振替', 'ポイント'].map((c) => /** @type {[string, string]} */ ([c, c]))),
-        f.category && cats.get(f.category) ? select('subcategory', '中項目', [.../** @type {Set<string>} */ (cats.get(f.category))].map((c) => [c, c])) : null,
-        select('kind', '種別', [['cashflow', '収支のみ（振替・ポイント除く）'], ...Object.entries(KIND_LABEL)]),
-        select('source', '取得元', Object.entries(SOURCE_LABEL)),
-        h('label', null, 'キーワード', input('q', { type: 'search', placeholder: '店名・内容・メモ' })),
-        h('label', null, '金額（以上）', input('min', { type: 'number', min: 0, inputmode: 'numeric' })),
-        h('label', null, '金額（以下）', input('max', { type: 'number', min: 0, inputmode: 'numeric' })),
+        'details',
+        { class: 'filter-box', open: activeFilters > 0 },
+        h('summary', null, activeFilters ? `絞り込み（${activeFilters}）` : '絞り込み'),
+        h(
+          'div',
+          { class: 'filters' },
+          h('label', null, '開始', input('from', { type: 'date' })),
+          h('label', null, '終了', input('to', { type: 'date' })),
+          select('account', '口座', accounts.map((a) => /** @type {[string, string]} */ ([a, a]))),
+          select('category', 'カテゴリ', [...cats.keys(), '振替', 'ポイント'].map((c) => /** @type {[string, string]} */ ([c, c]))),
+          f.category && cats.get(f.category) ? select('subcategory', '中項目', [.../** @type {Set<string>} */ (cats.get(f.category))].map((c) => [c, c])) : null,
+          select('kind', '種別', [['cashflow', '収支のみ（振替・ポイント除く）'], ...Object.entries(KIND_LABEL)]),
+          select('source', '取得元', Object.entries(SOURCE_LABEL)),
+          h('label', null, '金額（以上）', input('min', { type: 'number', min: 0, inputmode: 'numeric' })),
+          h('label', null, '金額（以下）', input('max', { type: 'number', min: 0, inputmode: 'numeric' })),
+        ),
+        h('div', { class: 'actions left' }, h('button', { onclick: () => ctx.go('tx') }, '条件をクリア'), h('button', { onclick: () => exportCsv(list) }, 'CSV 書き出し')),
       ),
-      h(
-        'div',
-        { class: 'filter-summary' },
-        h('span', null, `${list.length}件`),
-        h('span', null, '収入 ', money(totalIn)),
-        h('span', null, '支出 ', money(-totalOut)),
-        h('button', { onclick: () => ctx.go('tx') }, '条件をクリア'),
-        h('button', { onclick: () => exportCsv(list) }, 'CSV 書き出し'),
-      ),
+      h('div', { class: 'filter-summary' }, h('span', null, `${list.length}件`), h('span', null, '収入 ', money(totalIn)), h('span', null, '支出 ', money(-totalOut))),
     ),
     h('section', { class: 'card tx-card' }, h('ul', { class: 'tx-list' }, list.slice(0, limit).map((t) => txRow(ctx, t))), list.length > limit ? h('button', { class: 'more-btn', onclick: () => apply({ limit: String(limit + 300) }) }, `さらに表示（残り ${list.length - limit}件）`) : null),
   );
@@ -1009,4 +1082,4 @@ function driveCard(ctx) {
 }
 
 /** @type {Record<string, (ctx: Ctx) => Node>} */
-export const views = { '': dashboard, tx: transactions, analysis, calendar, paypay, budget, fixed, review, data };
+export const views = { '': dashboard, tx: transactions, analysis, calendar, paypay, budget, fixed, review, data, assets, more };

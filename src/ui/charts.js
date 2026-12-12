@@ -58,9 +58,10 @@ function swatchLine(color, label) {
  * @param {{name: string, color: string, values: (number|null)[]}[]} o.series
  * @param {string} o.title          スクリーンリーダー向け
  * @param {number} [o.height]
+ * @param {number} [o.width]       viewBox の幅（小さくすると文字が相対的に大きくなる）
  */
 export function lineChart(o) {
-  const W = 640;
+  const W = o.width ?? 640;
   const H = o.height ?? 240;
   const pad = { l: 52, r: 12, t: 12, b: 28 };
   const all = o.series.flatMap((x) => x.values.filter((v) => v != null)).map(Number);

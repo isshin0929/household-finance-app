@@ -7,6 +7,7 @@ import { isBackup, isEncryptedBackup, readBackup } from './core/backup.js';
 import * as db from './store/db.js';
 import { dialog, h, replace, toast } from './ui/dom.js';
 import { views } from './ui/views.js';
+import { icon } from './ui/icons.js';
 import { CONFIG } from './config.js';
 import * as drive from './drive.js';
 
@@ -81,17 +82,18 @@ function signOutDrive() {
   render();
 }
 
-const NAV = [
-  ['', 'ホーム'],
-  ['tx', '明細'],
-  ['analysis', '収支'],
-  ['calendar', 'カレンダー'],
-  ['paypay', 'PayPay'],
-  ['budget', '予算'],
-  ['fixed', '固定費'],
-  ['review', '要確認'],
-  ['data', 'データ'],
-];
+/** 下部タブ（よく使う画面）。それ以外は「その他」から開く。 */
+const TABS = /** @type {const} */ ([
+  ['', 'ホーム', 'home'],
+  ['tx', '明細', 'list'],
+  ['analysis', '収支', 'chart'],
+  ['more', 'その他', 'more'],
+]);
+/** 画面の見出し */
+const TITLES = /** @type {Record<string, string>} */ ({
+  '': 'ホーム', tx: '明細', analysis: '収支', paypay: 'PayPay', more: 'その他',
+  assets: '資産', calendar: 'カレンダー', budget: '予算', fixed: '固定費', review: '要確認', data: 'データ',
+});
 
 function rebuild() {
   state.ledger = buildLedger(state.files, state.user);
@@ -258,16 +260,25 @@ function render() {
   const { path } = route();
   const nav = /** @type {HTMLElement} */ (document.getElementById('nav'));
   const n = openReviews().length;
+  const tab = TABS.some(([p]) => p === path) ? path : views[path] ? 'more' : '';
   replace(
     nav,
-    NAV.map(([p, label]) =>
+    TABS.map(([p, label, ic]) =>
       h(
         'a',
-        { href: `#/${p}`, class: p === path ? 'active' : null, 'aria-current': p === path ? 'page' : null },
-        label,
-        p === 'review' && n ? h('span', { class: 'badge', 'aria-label': `${n}件` }, String(n)) : null,
+        { href: `#/${p}`, class: p === tab ? 'active' : null, 'aria-current': p === tab ? 'page' : null },
+        icon(ic),
+        h('span', null, label),
+        p === 'more' && n ? h('span', { class: 'badge', 'aria-label': `要確認${n}件` }, String(n)) : null,
       ),
     ),
+  );
+  const title = TITLES[path] ?? 'ホーム';
+  /** @type {HTMLElement} */ (document.getElementById('page-title')).textContent = title;
+  document.title = `${title} - 家計簿`;
+  replace(
+    /** @type {HTMLElement} */ (document.getElementById('header-actions')),
+    path === '' && clientId() ? h('button', { class: 'icon-btn', 'aria-label': 'Drive から更新', title: 'Drive から更新', onclick: () => syncDrive() }, icon('refresh')) : null,
   );
   const main = /** @type {HTMLElement} */ (document.getElementById('main'));
   const view = views[path] ?? views[''];
@@ -277,7 +288,7 @@ function render() {
     console.error(e);
     replace(main, h('p', { class: 'error' }, `表示中にエラーが発生しました: ${e instanceof Error ? e.message : String(e)}`));
   }
-  document.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  window.scrollTo(0, 0);
 }
 
 /** ファイルのドラッグ＆ドロップ（どの画面でも受け付ける）。 */
