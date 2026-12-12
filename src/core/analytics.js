@@ -472,3 +472,97 @@ export function cashBasis(txs) {
       return { ...t, kind, category: t.raw?.category || t.category, subcategory: t.raw?.subcategory || t.raw?.category || t.subcategory };
     });
 }
+
+/**
+ * 期間内の支出または収入を、大項目→中項目に分けて集計する（家計簿画面）。
+ * @param {Tx[]} txs
+ * @param {{from: string, to: string}} range
+ * @param {'expense'|'income'} mode
+ * @returns {{name: string, value: number, subs: {name: string, value: number}[]}[]} 大きい順
+ */
+export function categoryBreakdown(txs, range, mode) {
+  /** @type {Map<string, Map<string, number>>} */
+  const m = new Map();
+  for (const t of txs) {
+    if (t.date < range.from || t.date > range.to || !isCashflow(t)) continue;
+    const v = mode === 'expense' ? expenseOf(t) : incomeOf(t);
+    if (!v) continue;
+    let subs = m.get(t.category);
+    if (!subs) m.set(t.category, (subs = new Map()));
+    const sub = t.subcategory || '未分類';
+    subs.set(sub, (subs.get(sub) ?? 0) + v);
+  }
+  return [...m.entries()]
+    .map(([name, subs]) => ({
+      name,
+      value: [...subs.values()].reduce((a, b) => a + b, 0),
+      subs: [...subs.entries()].map(([n, v]) => ({ name: n, value: v })).sort((a, b) => b.value - a.value),
+    }))
+    .filter((c) => c.value > 0)
+    .sort((a, b) => b.value - a.value);
+}
+
+/** 資産の分類（マネーフォワードの資産カテゴリ名）→ 口座の種類。 */
+const ACCOUNT_TYPE_OF = /** @type {Record<string, string>} */ ({
+  クレジットカード利用残高: 'カード',
+  投資信託: '証券', 国内株: '証券', 米国株: '証券', '預り金・MRF': '証券', 株式: '証券', 債券: '証券',
+  暗号資産: '暗号資産・FX',
+});
+/** 口座の種類の並び順 */
+export const ACCOUNT_TYPES = ['銀行', 'カード', '証券', '暗号資産・FX', 'その他'];
+
+/**
+ * 口座画面：金融機関ごとの残高を、種類（銀行・カード・証券…）に分けて返す。
+ * 保有資産（holdings）があればそれを、なければ最新の残高スナップショットを使う。
+ * @param {Ledger['balances']} balances
+ * @param {any[]} holdings
+ * @returns {{type: string, total: number, institutions: {name: string, total: number, items: {name: string, amount: number}[]}[]}[]}
+ */
+export function accountGroups(balances, holdings) {
+  /** @type {{inst: string, cat: string, name: string, amount: number}[]} */
+  const rows = [];
+  if (holdings?.length) {
+    for (const x of holdings) {
+      const amount = Number(x.current_value);
+      if (!Number.isFinite(amount)) continue;
+      rows.push({ inst: String(x.institution_name || x.account_name || '不明'), cat: String(x.asset_category || ''), name: String(x.name || x.asset_category || ''), amount });
+    }
+  } else {
+    const last = balances[balances.length - 1];
+    for (const c of last?.categories ?? []) for (const a of c.accounts ?? []) rows.push({ inst: a.name, cat: c.name, name: c.name, amount: a.amount });
+  }
+  /** @type {Map<string, {cats: Set<string>, items: {name: string, amount: number}[]}>} */
+  const inst = new Map();
+  for (const r of rows) {
+    let g = inst.get(r.inst);
+    if (!g) inst.set(r.inst, (g = { cats: new Set(), items: [] }));
+    g.cats.add(r.cat);
+    g.items.push({ name: r.name, amount: r.amount });
+  }
+  /** @type {Map<string, {name: string, total: number, items: {name: string, amount: number}[]}[]>} */
+  const byType = new Map();
+  for (const [name, g] of inst) {
+    const types = [...g.cats].map((c) => ACCOUNT_TYPE_OF[c] ?? (/預金|現金/.test(c) ? '銀行' : 'その他'));
+    const type = ACCOUNT_TYPES.find((t) => t !== '銀行' && types.includes(t)) ?? types[0] ?? 'その他';
+    const items = g.items.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+    if (!byType.has(type)) byType.set(type, []);
+    /** @type {any[]} */ (byType.get(type)).push({ name, total: items.reduce((s, i) => s + i.amount, 0), items });
+  }
+  return ACCOUNT_TYPES.filter((t) => byType.has(t)).map((type) => {
+    const list = /** @type {{name: string, total: number, items: {name: string, amount: number}[]}[]} */ (byType.get(type)).sort((a, b) => Math.abs(b.total) - Math.abs(a.total));
+    return { type, total: list.reduce((s, i) => s + i.total, 0), institutions: list };
+  });
+}
+
+/**
+ * 資産の内訳（最新スナップショット、マイナスの分類＝負債は除く）。
+ * @param {Ledger['balances']} balances
+ */
+export function assetBreakdown(balances) {
+  const last = balances[balances.length - 1];
+  if (!last) return [];
+  return last.categories
+    .map((c) => ({ name: c.name, value: (c.accounts ?? []).reduce((s, a) => s + (a.amount > 0 ? a.amount : 0), 0) }))
+    .filter((c) => c.value > 0)
+    .sort((a, b) => b.value - a.value);
+}

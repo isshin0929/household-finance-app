@@ -202,6 +202,7 @@ function roundedBar(x, y, w, hgt, up) {
  * @param {{name: string, value: number}[]} o.items  大きい順
  * @param {string} o.title
  * @param {(name: string) => void} [o.onSelect]
+ * @param {boolean} [o.legend]  false で凡例を出さない（別に一覧を出すとき）
  */
 export function donut(o) {
   const MAX = 7;
@@ -247,7 +248,7 @@ export function donut(o) {
       ),
     ),
   );
-  return h('figure', { class: 'figure donut-fig' }, wrap, list);
+  return h('figure', { class: `figure donut-fig${o.legend === false ? ' solo' : ''}` }, wrap, o.legend === false ? null : list);
 }
 
 /** @param {number} R @param {number} r0 @param {number} a1 @param {number} a2 */

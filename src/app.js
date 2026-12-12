@@ -82,17 +82,18 @@ function signOutDrive() {
   render();
 }
 
-/** 下部タブ（よく使う画面）。それ以外は「その他」から開く。 */
+/** 下部タブ（マネーフォワードと同じ並び）。それ以外の画面は左上のメニューから開く。 */
 const TABS = /** @type {const} */ ([
   ['', 'ホーム', 'home'],
-  ['tx', '明細', 'list'],
-  ['analysis', '収支', 'chart'],
-  ['more', 'その他', 'more'],
+  ['tx', '入出金', 'list'],
+  ['analysis', '家計簿', 'pie'],
+  ['accounts', '口座', 'bank'],
+  ['assets', '資産', 'trend'],
 ]);
 /** 画面の見出し */
 const TITLES = /** @type {Record<string, string>} */ ({
-  '': 'ホーム', tx: '明細', analysis: '収支', paypay: 'PayPay', more: 'その他',
-  assets: '資産', calendar: 'カレンダー', budget: '予算', fixed: '固定費', review: '要確認', data: 'データ',
+  '': 'ホーム', tx: '入出金', analysis: '家計簿', accounts: '口座', assets: '資産', more: 'メニュー',
+  paypay: 'PayPay', calendar: 'カレンダー', budget: '予算', fixed: '固定費', review: '要確認', data: 'データ',
 });
 
 function rebuild() {
@@ -260,17 +261,20 @@ function render() {
   const { path } = route();
   const nav = /** @type {HTMLElement} */ (document.getElementById('nav'));
   const n = openReviews().length;
-  const tab = TABS.some(([p]) => p === path) ? path : views[path] ? 'more' : '';
+  const tab = TABS.some(([p]) => p === path) ? path : null;
   replace(
     nav,
     TABS.map(([p, label, ic]) =>
-      h(
-        'a',
-        { href: `#/${p}`, class: p === tab ? 'active' : null, 'aria-current': p === tab ? 'page' : null },
-        icon(ic),
-        h('span', null, label),
-        p === 'more' && n ? h('span', { class: 'badge', 'aria-label': `要確認${n}件` }, String(n)) : null,
-      ),
+      h('a', { href: `#/${p}`, class: p === tab ? 'active' : null, 'aria-current': p === tab ? 'page' : null }, icon(ic), h('span', null, label)),
+    ),
+  );
+  replace(
+    /** @type {HTMLElement} */ (document.getElementById('header-menu')),
+    h(
+      'a',
+      { class: `icon-btn${path === 'more' ? ' on' : ''}`, href: '#/more', 'aria-label': n ? `メニュー（要確認${n}件）` : 'メニュー', title: 'メニュー' },
+      icon('menu'),
+      n ? h('span', { class: 'badge dot', 'aria-hidden': 'true' }, String(n)) : null,
     ),
   );
   const title = TITLES[path] ?? 'ホーム';

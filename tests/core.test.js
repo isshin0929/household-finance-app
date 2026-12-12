@@ -297,3 +297,34 @@ test('マネフォ基準（引き落とし日）：チャージ・カード引�
   assert.equal(sums.reduce((a, x) => a + x.income, 0), rawIncome);
   assert.ok(cb.every((t) => t.category !== '振替'));
 });
+
+test('categoryBreakdown: 大項目→中項目の内訳（振替は除く）', async () => {
+  const { categoryBreakdown } = await import('../src/core/analytics.js');
+  /** @type {any[]} */
+  const txs = [
+    { date: '2030-01-02', amount: -1000, kind: 'expense', category: '食費', subcategory: '外食' },
+    { date: '2030-01-03', amount: -500, kind: 'expense', category: '食費', subcategory: '食料品' },
+    { date: '2030-01-04', amount: -300, kind: 'expense', category: '日用品', subcategory: '日用品' },
+    { date: '2030-01-05', amount: -9000, kind: 'transfer', category: '振替', subcategory: '振替' },
+    { date: '2030-01-06', amount: 2000, kind: 'income', category: '収入', subcategory: '給与' },
+    { date: '2030-02-01', amount: -700, kind: 'expense', category: '食費', subcategory: '外食' },
+  ];
+  const r = categoryBreakdown(txs, { from: '2030-01-01', to: '2030-01-31' }, 'expense');
+  assert.deepEqual(r.map((c) => [c.name, c.value]), [['食費', 1500], ['日用品', 300]]);
+  assert.deepEqual(r[0].subs.map((s) => s.name), ['外食', '食料品']);
+  assert.equal(categoryBreakdown(txs, { from: '2030-01-01', to: '2030-01-31' }, 'income')[0].value, 2000);
+});
+
+test('accountGroups: 金融機関を銀行・カード・証券に分ける', async () => {
+  const { accountGroups } = await import('../src/core/analytics.js');
+  const holdings = [
+    { institution_name: 'テスト銀行', asset_category: '普通預金', name: '普通', current_value: 1000 },
+    { institution_name: 'テスト証券', asset_category: '投資信託', name: 'ファンドA', current_value: 500 },
+    { institution_name: 'テスト証券', asset_category: '預り金・MRF', name: '預り金', current_value: 50 },
+    { institution_name: 'テストカード', asset_category: 'クレジットカード利用残高', name: '利用残高', current_value: -300 },
+  ];
+  const g = accountGroups([], holdings);
+  assert.deepEqual(g.map((x) => [x.type, x.total]), [['銀行', 1000], ['カード', -300], ['証券', 550]]);
+  const fromBal = accountGroups([{ date: '2030-01-01', fileId: 'x', categories: [{ name: '普通預金', amount: 10, accounts: [{ name: 'B', amount: 10 }] }] }], []);
+  assert.equal(fromBal[0].institutions[0].name, 'B');
+});
