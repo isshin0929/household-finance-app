@@ -924,6 +924,10 @@ function analysis(ctx) {
 }
 
 // ======================= 未分類の整理 =======================
+/** 対象期間の選択肢（キー・表示・月数。0 = 全期間） */
+const UNCAT_RANGES = /** @type {[string, string, number][]} */ ([['1m', '今月', 1], ['3m', '3か月', 3], ['1y', '1年', 12], ['all', '全期間', 0]]);
+/** 最後に選んだ対象期間（既定は直近3か月） */
+let uncatRange = '3m';
 /** よく使う分類（ワンタップで決める） */
 const QUICK_CATS = /** @type {[string, string][]} */ ([
   ['食費', '食料品'], ['食費', '外食'], ['食費', 'カフェ'], ['日用品', '日用品'], ['日用品', 'ドラッグストア'],
@@ -936,10 +940,19 @@ const QUICK_CATS = /** @type {[string, string][]} */ ([
  */
 function uncat(ctx) {
   if (!ctx.state.files.length) return empty(ctx);
+  const { params } = ctx.route();
+  const pr = params.get('range');
+  if (pr && UNCAT_RANGES.some(([k]) => k === pr)) uncatRange = pr;
+  const txs = ctx.state.ledger.transactions;
+  // 対象期間：最新の明細の日付から数えて直近◯か月
+  const latest = txs[0]?.date ?? new Date().toISOString().slice(0, 10);
+  const months = UNCAT_RANGES.find(([k]) => k === uncatRange)?.[2] ?? 0;
+  const from = months ? `${addMonths(latest.slice(0, 7), -(months - 1))}-01` : '';
   /** @type {Map<string, {name: string, rows: Tx[], total: number, last: string}>} */
   const groups = new Map();
-  for (const t of ctx.state.ledger.transactions) {
+  for (const t of txs) {
     if (t.category !== '未分類' || (t.kind !== 'expense' && t.kind !== 'refund')) continue;
+    if (from && t.date < from) continue;
     const key = learnKeyFor(t.merchant);
     let g = groups.get(key);
     if (!g) groups.set(key, (g = { name: chainName(t.merchant), rows: [], total: 0, last: t.date }));
@@ -968,8 +981,13 @@ function uncat(ctx) {
     h(
       'section',
       { class: 'card' },
-      h('dl', { class: 'summary' }, h('dt', null, '未分類の取引先'), h('dd', null, `${list.length}件`), h('dt', null, '未分類の支出（全期間）'), h('dd', null, h('span', { class: 'money neg' }, formatYen(sum)))),
-      h('p', { class: 'hint' }, '金額の大きい取引先から並んでいます。分類すると同じ取引先のすべての支出（これから取り込む分も）に適用されます。自分の口座への振込などは「振替にする」で収支から外せます。'),
+      h(
+        'div',
+        { class: 'seg wide', role: 'group', 'aria-label': '対象期間' },
+        UNCAT_RANGES.map(([k, label]) => h('button', { class: k === uncatRange ? 'on' : null, 'aria-pressed': String(k === uncatRange), onclick: () => ctx.go('uncat', { range: k }) }, label)),
+      ),
+      h('dl', { class: 'summary' }, h('dt', null, '未分類の取引先'), h('dd', null, `${list.length}件`), h('dt', null, `未分類の支出（${from ? `${from.slice(0, 7).replace('-', '/')}〜` : '全期間'}）`), h('dd', null, h('span', { class: 'money neg' }, formatYen(sum)))),
+      h('p', { class: 'hint' }, '選んだ期間の未分類を、金額の大きい取引先から並べています。分類すると、その取引先の期間外の支出やこれから取り込む分にも適用されます。自分の口座への振込などは「振替にする」で収支から外せます。'),
     ),
     list.length
       ? h(
@@ -1008,7 +1026,7 @@ function uncat(ctx) {
             );
           }),
         )
-      : card('未分類はありません', h('p', { class: 'hint' }, 'すべての支出が分類されています。')),
+      : card('未分類はありません', h('p', { class: 'hint' }, from ? 'この期間の支出はすべて分類されています。期間を広げると、さらに前の未分類を整理できます。' : 'すべての支出が分類されています。')),
   );
 }
 
