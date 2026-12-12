@@ -520,3 +520,12 @@ input, select { border-radius: 0; border-color: var(--border); background: var(-
 .acct-name small { font-weight: 400; color: var(--text-secondary); font-size: 0.8em; }
 .acct-items { list-style: none; margin: 4px 0 0; padding: 0 0 0 12px; border-left: 2px solid var(--border); }
 .acct-items li { display: flex; justify-content: space-between; gap: 12px; font-size: 0.86em; color: var(--text-secondary); padding: 2px 0; }
+
+/* ===== 家計簿が最初の画面・円グラフのラベル・カテゴリアイコン ===== */
+.donut-fig.solo .chart-wrap:has(.labeled) { width: 100%; max-width: 420px; }
+.donut.labeled .donut-name { fill: var(--ink); font-size: 13px; font-weight: 700; }
+.donut.labeled .donut-pct { fill: var(--text-secondary); font-size: 11px; font-family: var(--mono); }
+.donut-leader { fill: none; stroke-width: 1; }
+.tx-glyph .icon { width: 20px; height: 20px; }
+.tx-glyph.kind-expense, .tx-glyph.kind-refund { color: var(--ink); }
+.basis .seg.wide { margin-top: 4px; }

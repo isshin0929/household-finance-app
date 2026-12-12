@@ -203,45 +203,74 @@ function roundedBar(x, y, w, hgt, up) {
  * @param {string} o.title
  * @param {(name: string) => void} [o.onSelect]
  * @param {boolean} [o.legend]  false で凡例を出さない（別に一覧を出すとき）
+ * @param {boolean} [o.labels]  円の外側にカテゴリ名と割合を書く
  */
 export function donut(o) {
   const MAX = 7;
   const items = o.items.filter((i) => i.value > 0);
   const top = items.slice(0, MAX);
-  const rest = items.slice(MAX).reduce((a, b) => a + b.value, 0);
-  const parts = rest > 0 ? [...top, { name: 'その他', value: rest }] : top;
+  const restItems = items.slice(MAX);
+  const rest = restItems.reduce((a, b) => a + b.value, 0);
+  /** @type {{name: string, value: number, color: string, isRest: boolean}[]} */
+  const parts = top.map((p, i) => ({ ...p, color: `var(--series-${(i % 8) + 1})`, isRest: false }));
+  if (rest > 0) parts.push({ name: o.labels ? `ほか${restItems.length}件` : 'その他', value: rest, color: 'var(--other)', isRest: true });
   const total = parts.reduce((a, b) => a + b.value, 0);
-  const R = 80;
-  const r0 = 52;
-  const svg = s('svg', { viewBox: '-100 -100 200 200', class: 'chart donut', role: 'img', 'aria-label': o.title });
+  const R = o.labels ? 72 : 80;
+  const r0 = o.labels ? 46 : 52;
+  const svg = s('svg', { viewBox: o.labels ? '-180 -125 360 250' : '-100 -100 200 200', class: `chart donut${o.labels ? ' labeled' : ''}`, role: 'img', 'aria-label': o.title });
   const wrap = h('div', { class: 'chart-wrap donut-wrap' }, svg);
   const { tip, show, hide } = tooltipLayer();
   wrap.append(tip);
+  /** @type {{side: number, y: number, ax: number, ay: number, p: typeof parts[number], frac: number}[]} */
+  const labels = [];
   let a = -Math.PI / 2;
-  parts.forEach((p, i) => {
+  parts.forEach((p) => {
     const frac = p.value / total;
     const a2 = a + frac * Math.PI * 2;
-    const color = p.name === 'その他' && rest > 0 ? 'var(--other)' : `var(--series-${(i % 8) + 1})`;
-    const path = s('path', { d: arc(R, r0, a, a2), class: 'slice' + (o.onSelect && p.name !== 'その他' ? ' clickable' : ''), style: { fill: color } });
+    const clickable = o.onSelect && !p.isRest;
+    const path = s('path', { d: arc(R, r0, a, a2), class: 'slice' + (clickable ? ' clickable' : ''), style: { fill: p.color } });
     path.addEventListener('pointermove', (e) => {
       const r = svg.getBoundingClientRect();
       show(e.clientX - r.left, e.clientY - r.top, [h('strong', null, p.name), `${formatYen(p.value)}（${(frac * 100).toFixed(1)}%）`]);
     });
     path.addEventListener('pointerleave', hide);
-    if (o.onSelect && p.name !== 'その他') path.addEventListener('click', () => o.onSelect?.(p.name));
+    if (clickable) path.addEventListener('click', () => o.onSelect?.(p.name));
     svg.append(path);
+    if (o.labels && frac >= 0.025) {
+      const mid = (a + a2) / 2;
+      const ax = Math.cos(mid) * (R + 3);
+      const ay = Math.sin(mid) * (R + 3);
+      labels.push({ side: ax >= 0 ? 1 : -1, y: Math.sin(mid) * (R + 18), ax, ay, p, frac });
+    }
     a = a2;
   });
+  // 左右それぞれ、ラベルが重ならないよう縦に並べ直す
+  const GAP = 29;
+  for (const side of [1, -1]) {
+    const col = labels.filter((l) => l.side === side).sort((x, y) => x.y - y.y);
+    for (let i = 1; i < col.length; i++) col[i].y = Math.max(col[i].y, col[i - 1].y + GAP);
+    const over = col.length ? col[col.length - 1].y - 108 : 0;
+    if (over > 0) for (const l of col) l.y -= over;
+    for (let i = col.length - 2; i >= 0; i--) col[i].y = Math.min(col[i].y, col[i + 1].y - GAP);
+  }
+  for (const l of labels) {
+    const ex = l.side * (R + 14);
+    const tx = l.side * (R + 20);
+    svg.append(s('polyline', { points: `${l.ax.toFixed(1)},${l.ay.toFixed(1)} ${ex},${l.y.toFixed(1)} ${tx - l.side * 2},${l.y.toFixed(1)}`, class: 'donut-leader', style: { stroke: l.p.color } }));
+    const anchor = l.side > 0 ? 'start' : 'end';
+    svg.append(s('text', { x: tx, y: l.y - 1, 'text-anchor': anchor, class: 'donut-name' }, l.p.name));
+    svg.append(s('text', { x: tx, y: l.y + 12, 'text-anchor': anchor, class: 'donut-pct' }, `${(l.frac * 100).toFixed(l.frac < 0.1 ? 1 : 0)}%`));
+  }
   svg.append(s('text', { x: 0, y: -4, 'text-anchor': 'middle', class: 'donut-label' }, '合計'));
   svg.append(s('text', { x: 0, y: 16, 'text-anchor': 'middle', class: 'donut-value' }, compactYen(total)));
   const list = h(
     'ul',
     { class: 'donut-legend' },
-    parts.map((p, i) =>
+    parts.map((p) =>
       h(
         'li',
         null,
-        h('span', { class: 'sw', style: { background: p.name === 'その他' && rest > 0 ? 'var(--other)' : `var(--series-${(i % 8) + 1})` } }),
+        h('span', { class: 'sw', style: { background: p.color } }),
         h('span', { class: 'name' }, p.name),
         h('span', { class: 'num' }, formatYen(p.value)),
         h('span', { class: 'pct' }, `${((p.value / total) * 100).toFixed(1)}%`),

@@ -27,6 +27,7 @@ import * as drive from './drive.js';
  * @property {string} [driveFolderId]   空ならフォルダ名で探す
  * @property {Record<string, string>} [driveSeen]  Drive ファイル ID → 取り込んだ版（md5）
  * @property {string} [driveSyncedAt]
+ * @property {'cash'|'use'} [basis]  家計簿の集計基準（既定はマネフォ基準 = cash）
  */
 
 /** @type {AppState} */
@@ -82,17 +83,19 @@ function signOutDrive() {
   render();
 }
 
-/** 下部タブ（マネーフォワードと同じ並び）。それ以外の画面は左上のメニューから開く。 */
+/** 下部タブ。家計簿が最初の画面。PayPay・予算などはメニューから開く。 */
 const TABS = /** @type {const} */ ([
-  ['', 'ホーム', 'home'],
+  ['', '家計簿', 'pie'],
   ['tx', '入出金', 'list'],
-  ['analysis', '家計簿', 'pie'],
   ['accounts', '口座', 'bank'],
   ['assets', '資産', 'trend'],
+  ['more', 'メニュー', 'menu'],
 ]);
+/** メニューから開く画面（タブはメニューを光らせる） */
+const MENU_PAGES = ['paypay', 'calendar', 'budget', 'fixed', 'review', 'data'];
 /** 画面の見出し */
 const TITLES = /** @type {Record<string, string>} */ ({
-  '': 'ホーム', tx: '入出金', analysis: '家計簿', accounts: '口座', assets: '資産', more: 'メニュー',
+  '': '家計簿', analysis: '家計簿', tx: '入出金', accounts: '口座', assets: '資産', more: 'メニュー',
   paypay: 'PayPay', calendar: 'カレンダー', budget: '予算', fixed: '固定費', review: '要確認', data: 'データ',
 });
 
@@ -257,24 +260,24 @@ function go(path, params) {
 const ctx = { state, clientId, saveSettings, syncDrive, signOutDrive, driveSignedIn: drive.signedIn, saveUser, saveBudgets, importTexts, removeFile, clearEverything, categoryOptions, openReviews, go, route, render, confirmDialog };
 /** @typedef {typeof ctx} Ctx */
 
+/** 直前に表示した画面 */
+let lastPath = /** @type {string|null} */ (null);
+
 function render() {
   const { path } = route();
   const nav = /** @type {HTMLElement} */ (document.getElementById('nav'));
   const n = openReviews().length;
-  const tab = TABS.some(([p]) => p === path) ? path : null;
+  const tab = path === 'analysis' ? '' : MENU_PAGES.includes(path) ? 'more' : path;
   replace(
     nav,
     TABS.map(([p, label, ic]) =>
-      h('a', { href: `#/${p}`, class: p === tab ? 'active' : null, 'aria-current': p === tab ? 'page' : null }, icon(ic), h('span', null, label)),
-    ),
-  );
-  replace(
-    /** @type {HTMLElement} */ (document.getElementById('header-menu')),
-    h(
-      'a',
-      { class: `icon-btn${path === 'more' ? ' on' : ''}`, href: '#/more', 'aria-label': n ? `メニュー（要確認${n}件）` : 'メニュー', title: 'メニュー' },
-      icon('menu'),
-      n ? h('span', { class: 'badge dot', 'aria-hidden': 'true' }, String(n)) : null,
+      h(
+        'a',
+        { href: `#/${p}`, class: p === tab ? 'active' : null, 'aria-current': p === tab ? 'page' : null },
+        icon(ic),
+        h('span', null, label),
+        p === 'more' && n ? h('span', { class: 'badge', 'aria-label': `要確認${n}件` }, String(n)) : null,
+      ),
     ),
   );
   const title = TITLES[path] ?? 'ホーム';
@@ -282,17 +285,19 @@ function render() {
   document.title = `${title} - 家計簿`;
   replace(
     /** @type {HTMLElement} */ (document.getElementById('header-actions')),
-    path === '' && clientId() ? h('button', { class: 'icon-btn', 'aria-label': 'Drive から更新', title: 'Drive から更新', onclick: () => syncDrive() }, icon('refresh')) : null,
+    (path === '' || path === 'analysis') && clientId() ? h('button', { class: 'icon-btn', 'aria-label': 'Drive から更新', title: 'Drive から更新', onclick: () => syncDrive() }, icon('refresh')) : null,
   );
   const main = /** @type {HTMLElement} */ (document.getElementById('main'));
   const view = views[path] ?? views[''];
+  const keepY = window.scrollY;
   try {
     replace(main, view(ctx));
   } catch (e) {
     console.error(e);
     replace(main, h('p', { class: 'error' }, `表示中にエラーが発生しました: ${e instanceof Error ? e.message : String(e)}`));
   }
-  window.scrollTo(0, 0);
+  window.scrollTo(0, path === lastPath ? keepY : 0); // 同じ画面内の切り替え（支出⇔収入など）ではスクロール位置を保つ
+  lastPath = path;
 }
 
 /** ファイルのドラッグ＆ドロップ（どの画面でも受け付ける）。 */
