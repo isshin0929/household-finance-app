@@ -603,9 +603,24 @@ let showSubs = true;
 
 /**
  * 期間を切り替えたとき、見ていたカテゴリを同じ画面位置に保つための記録。
- * @type {{key: string, top: number, parentTop: number|null} | null}
+ * center = 指を置いていたカテゴリを画面の中央に出す
+ * @type {{key: string, top: number, parentTop: number|null, center?: boolean} | null}
  */
 let keepCat = null;
+
+/**
+ * スワイプで指を置いていたカテゴリ行を覚える（切り替え後に画面中央へ出す）。行でなければ従来どおり。
+ * @param {Element} touched
+ */
+function rememberTouchedCategory(touched) {
+  const row = /** @type {HTMLElement|null} */ (touched.closest('.cat-row[data-cat]'));
+  if (!row) {
+    rememberVisibleCategory();
+    return;
+  }
+  const r = row.getBoundingClientRect();
+  keepCat = { key: /** @type {string} */ (row.dataset.cat), top: r.top, parentTop: null, center: true };
+}
 
 /** いま画面上部に見えているカテゴリ行を覚える。 */
 function rememberVisibleCategory() {
@@ -643,7 +658,16 @@ export function afterRender() {
     // 同じ中分類がなければ、その大分類を元の大分類の位置へ
     const el = same ?? up;
     if (!el) return;
-    const y = window.scrollY + el.getBoundingClientRect().top - (same ? k.top : k.parentTop ?? k.top);
+    let y;
+    if (k.center) {
+      // 期間バーの下端とタブバーの上端のあいだの中央に、行の中心を合わせる
+      const barBottom = document.querySelector('.period.sticky')?.getBoundingClientRect().bottom ?? 0;
+      const tabTop = document.querySelector('.tabbar')?.getBoundingClientRect().top ?? window.innerHeight;
+      const r = el.getBoundingClientRect();
+      y = Math.max(0, window.scrollY + r.top + r.height / 2 - (barBottom + tabTop) / 2);
+    } else {
+      y = window.scrollY + el.getBoundingClientRect().top - (same ? k.top : k.parentTop ?? k.top);
+    }
     // 下端近くのカテゴリでも同じ位置に置けるよう、足りない分だけ下に余白を足す
     const lack = y - (document.documentElement.scrollHeight - window.innerHeight);
     const root = /** @type {HTMLElement|null} */ (el.closest('.stack'));
@@ -860,11 +884,9 @@ function analysis(ctx) {
   };
   followSwipe(root, {
     move: body,
-    label: /** @type {HTMLElement|null} */ (root.querySelector('.period-label')),
     canGo,
-    peek: (dir) => periodLabel(P.scale, shiftPeriod(P.scale, P.key, dir)),
-    onCommit: (dir) => {
-      rememberVisibleCategory();
+    onCommit: (dir, touched) => {
+      rememberTouchedCategory(touched);
       setEnter(dir);
       ctx.go('', { scale: P.scale, p: shiftPeriod(P.scale, P.key, dir) });
     },

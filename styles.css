@@ -609,8 +609,6 @@ button:active:not(:disabled), a.button:active, .icon-btn:active, .seg button:act
 .enter-fade { animation: enter-fade 0.16s ease-out; }
 .enter-left { animation: enter-left 0.2s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .enter-right { animation: enter-right 0.2s cubic-bezier(0.2, 0.8, 0.2, 1); }
-/* 引いている間、期間名が移り先に変わる */
-.period-label.peeking { color: var(--accent); }
 
 /* 横スワイプ */
 .swipeable { touch-action: pan-y; }

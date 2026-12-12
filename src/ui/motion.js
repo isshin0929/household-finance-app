@@ -62,36 +62,26 @@ export function enteringBySwipe() {
 }
 
 /**
- * 横スワイプで前後の期間へ。指の動きには少しだけ（抵抗をつけて）ついてきて、
- * 移れる距離まで引くと、上の期間表示が移り先の名前に変わる。離すと新しい期間が短く入ってくる。
+ * 横スワイプで前後の期間へ。指の動きには少しだけ（抵抗をつけて）ついてきて、離すと新しい期間が短く入ってくる。
  * 端の期間ではほとんど動かない。
  * @param {HTMLElement} el 指の動きを受け取る要素
- * @param {{move: HTMLElement, label: HTMLElement|null, canGo: (dir: -1|1) => boolean, peek: (dir: -1|1) => string, onCommit: (dir: -1|1) => void}} o
- *   move = 動かす要素（固定表示の期間バーは含めない）、label = 期間名の表示
+ * @param {{move: HTMLElement, canGo: (dir: -1|1) => boolean, onCommit: (dir: -1|1, touched: Element) => void}} o
+ *   move = 動かす要素（固定表示の期間バーは含めない）、onCommit の touched = 指を置いた要素
  */
 export function followSwipe(el, o) {
   el.classList.add('swipeable');
   const mv = o.move;
-  const original = o.label?.textContent ?? '';
   const TH = 64; // 移ると判断する指の移動量
-  /** @type {{x: number, y: number, t: number, lock: ''|'x'|'y'}|null} */
+  /** @type {{x: number, y: number, t: number, lock: ''|'x'|'y', target: Element}|null} */
   let st = null;
   let mx = 0;
-  /** @type {-1|1|0} */
-  let ready = 0;
   const setX = (/** @type {number} */ x, anim = false) => {
     mv.style.transition = anim ? 'transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)' : '';
     mv.style.transform = x ? `translateX(${x}px)` : '';
   };
-  const setReady = (/** @type {-1|1|0} */ dir) => {
-    if (dir === ready || !o.label) return;
-    ready = dir;
-    o.label.textContent = dir ? o.peek(dir) : original;
-    o.label.classList.toggle('peeking', !!dir);
-  };
   el.addEventListener('touchstart', (e) => {
     const target = /** @type {Element} */ (e.target);
-    st = e.touches.length === 1 && !target.closest('.table-scroll, input, select, textarea, .sheet, .period') ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), lock: '' } : null;
+    st = e.touches.length === 1 && !target.closest('.table-scroll, input, select, textarea, .sheet, .period') ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), lock: '', target } : null;
     mx = 0;
   }, { passive: true });
   el.addEventListener('touchmove', (e) => {
@@ -110,21 +100,20 @@ export function followSwipe(el, o) {
     const max = can ? 56 : 12;
     const d = Math.sign(dx) * max * (1 - Math.exp(-Math.abs(dx) / (max * 2.2)));
     setX(d);
-    setReady(can && Math.abs(dx) >= TH ? dir : 0);
   }, { passive: true });
   const end = () => {
     if (!st) return;
     const fast = Date.now() - st.t < 220 && Math.abs(mx) > 45;
     const locked = st.lock === 'x';
+    const touched = st.target;
     st = null;
     if (!locked) return;
     const dir = mx > 0 ? -1 : 1;
     if ((Math.abs(mx) >= TH || fast) && o.canGo(dir)) {
       mv.style.transition = '';
       mv.style.transform = '';
-      o.onCommit(dir); // 新しい期間はすぐ描画し、入り方の動きだけで見せる
+      o.onCommit(dir, touched); // 新しい期間はすぐ描画し、入り方の動きだけで見せる
     } else {
-      setReady(0);
       setX(0, true);
     }
   };
