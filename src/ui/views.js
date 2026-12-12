@@ -120,7 +120,11 @@ function currentPeriod(ctx) {
  * @param {Ctx} ctx @param {string} path @param {ReturnType<typeof currentPeriod>} P
  */
 function periodControl(ctx, path, P) {
-  const go = (/** @type {Scale} */ scale, /** @type {string} */ key) => ctx.go(path, { scale, p: key });
+  // スワイプ以外（矢印・月/年/全期間の切り替え）で期間を移ったときは先頭に戻す
+  const go = (/** @type {Scale} */ scale, /** @type {string} */ key) => {
+    toTopNext = true;
+    ctx.go(path, { scale, p: key });
+  };
   return h(
     'div',
     { class: 'period sticky' },
@@ -136,9 +140,9 @@ function periodControl(ctx, path, P) {
       : h(
       'div',
       { class: 'period-nav' },
-      h('button', { class: 'icon-btn', 'aria-label': `${PREV_NAME[P.scale]}へ`, disabled: P.key <= P.first, onclick: () => { rememberVisibleCategory(); setEnter(-1); go(P.scale, shiftPeriod(P.scale, P.key, -1)); } }, icon('chevronLeft')),
+      h('button', { class: 'icon-btn', 'aria-label': `${PREV_NAME[P.scale]}へ`, disabled: P.key <= P.first, onclick: () => { setEnter(-1); go(P.scale, shiftPeriod(P.scale, P.key, -1)); } }, icon('chevronLeft')),
       h('span', { class: 'period-label', 'aria-live': 'polite' }, P.label),
-      h('button', { class: 'icon-btn', 'aria-label': '次へ', disabled: P.key >= P.last, onclick: () => { rememberVisibleCategory(); setEnter(1); go(P.scale, shiftPeriod(P.scale, P.key, 1)); } }, icon('chevron')),
+      h('button', { class: 'icon-btn', 'aria-label': '次へ', disabled: P.key >= P.last, onclick: () => { setEnter(1); go(P.scale, shiftPeriod(P.scale, P.key, 1)); } }, icon('chevron')),
     ),
   );
 }
@@ -608,6 +612,8 @@ let showSubs = true;
  * @type {{key: string, top: number, parentTop: number|null, center?: boolean} | null}
  */
 let keepCat = null;
+/** 次の描画で先頭に戻すか（スワイプ以外で期間を移ったとき） */
+let toTopNext = false;
 
 /**
  * スワイプで指を置いていたカテゴリ行を覚える（切り替え後に画面中央へ出す）。行でなければ従来どおり。
@@ -648,6 +654,12 @@ function rememberVisibleCategory() {
  * 一度ずれた位置が見えてから直すと画面が震えて見えるため、app.js の描画処理から同期で呼ぶ。
  */
 export function afterRender() {
+  if (toTopNext) {
+    toTopNext = false;
+    keepCat = null;
+    window.scrollTo(0, 0);
+    return;
+  }
   const k = keepCat;
   keepCat = null;
   if (!k) return;
@@ -879,7 +891,10 @@ function analysis(ctx) {
           { name: '収入', color: 'var(--series-1)', values: recent.map((x) => trendSums.get(x)?.income ?? 0) },
           { name: '支出', color: 'var(--series-2)', values: recent.map((x) => trendSums.get(x)?.expense ?? 0) },
         ],
-        onSelect: (i) => ctx.go('', { scale: trendScale, p: recent[i] }),
+        onSelect: (i) => {
+          toTopNext = true;
+          ctx.go('', { scale: trendScale, p: recent[i] });
+        },
       }),
       tableToggle(
         ['期間', '収入', '支出', '収支'],
