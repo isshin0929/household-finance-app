@@ -1,0 +1,22 @@
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+      - name: 実データがコミットされていないことを確認
+        run: |
+          if git ls-files | grep -E '\.(csv|json)$' | grep -vE '^(package(-lock)?\.json|tsconfig\.json)$'; then
+            echo "CSV / JSON ファイルがコミットされています（実データの可能性）"; exit 1
+          fi

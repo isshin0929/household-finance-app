@@ -1,0 +1,16 @@
+// @ts-check
+/**
+ * アプリの設定。秘密情報は置かないこと（このファイルは公開される）。
+ */
+export const CONFIG = {
+  /**
+   * Google Cloud で作成した OAuth クライアント ID（ウェブアプリ、〜.apps.googleusercontent.com）。
+   * 公開前提の識別子で、秘密ではない（テストユーザー制限と承認済み JavaScript 生成元の制限で保護する）。
+   * 空の場合は「データ」画面で入力した値を使う。
+   */
+  googleClientId: '',
+  /** 取り込み元の Drive フォルダ名（フォルダ ID は「データ」画面で指定も可） */
+  driveFolderName: '家計データ連携',
+  /** 最小権限：読み取りのみ。読むのは上記フォルダ内の mf-*.json / paypay-*.csv だけ */
+  driveScope: 'https://www.googleapis.com/auth/drive.readonly',
+};

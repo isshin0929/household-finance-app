@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' https://accounts.google.com/gsi/style; img-src 'self' data:; connect-src 'self' https://accounts.google.com/gsi/ https://www.googleapis.com; frame-src https://accounts.google.com/gsi/; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; manifest-src 'self'; worker-src 'self'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#1b64be">
+  <title>家計簿</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="src/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">本文へ移動</a>
+  <header class="app-header">
+    <h1 class="brand">家計簿 <small>マネフォ × PayPay</small></h1>
+    <nav id="nav" class="nav" aria-label="メニュー"></nav>
+  </header>
+  <main id="main" tabindex="-1"><p class="loading">読み込み中…</p></main>
+  <div id="drop" class="drop-overlay" hidden><div>ここにファイルをドロップして取り込み</div></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <noscript>このアプリは JavaScript を有効にしてご利用ください。</noscript>
+</body>
+</html>

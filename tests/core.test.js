@@ -1,0 +1,264 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseCsv, toCsv, csvCell } from '../src/core/csv.js';
+import { parseFile, splitPaymentMethod } from '../src/core/parse.js';
+import { buildLedger, emptyUserState, mergeMultiset, withCategoryEdit } from '../src/core/ledger.js';
+import { learnKeyFor } from '../src/core/categorize.js';
+import { assetSeries, budgetUsage, detectFixedCosts, detectRecurring, monthly, paypayAnalysis, pointSummary } from '../src/core/analytics.js';
+import { MF_BALANCES, MF_DAILY, MF_DEC, PAYPAY_CSV } from './fixtures/dummy.js';
+
+let seq = 0;
+const file = (name, data) => {
+  const text = typeof data === 'string' ? data : JSON.stringify(data);
+  return { id: `${name}-${seq}`, name, text, importedAt: '2030-03-01T00:00:00Z', seq: seq++ };
+};
+const baseFiles = () => [file('mf.json', MF_DEC), file('daily.json', MF_DAILY), file('bal.json', MF_BALANCES), file('pp.csv', PAYPAY_CSV)];
+const find = (L, pred) => L.transactions.find(pred);
+
+test('CSV: BOM・クォート・改行入りセル・CRLF', () => {
+  const rows = parseCsv('﻿a,b\r\n"1,000","x""y"\r\n"改\n行",-\r\n');
+  assert.deepEqual(rows, [['a', 'b'], ['1,000', 'x"y'], ['改\n行', '-']]);
+});
+
+test('CSV 書き出し: 数式になりうる文字列を無害化し BOM を付ける', () => {
+  assert.equal(csvCell('=HYPERLINK("x")'), `"'=HYPERLINK(""x"")"`);
+  assert.equal(csvCell(-500), '-500');
+  assert.ok(toCsv([['a']]).startsWith('﻿'));
+});
+
+test('取引方法の分解', () => {
+  assert.deepEqual(
+    { ...splitPaymentMethod('PayPayポイント (30円), クレジット VISA 0000 (708円)', 738), labels: undefined },
+    { credit: 708, point: 30, balance: 0, other: 0, labels: undefined },
+  );
+  assert.equal(splitPaymentMethod('クレジット VISA 0000', 500).credit, 500);
+  assert.equal(splitPaymentMethod('PayPayカード VISA 0000', 500).credit, 500);
+  assert.equal(splitPaymentMethod('PayPayポイント (1,000円), PayPay残高 (2,500円)', 3500).balance, 2500);
+  assert.equal(splitPaymentMethod('ギフトカード', 1000).other, 1000);
+});
+
+test('ファイル判定: MF JSON（素の形・MCP 応答形）と PayPay CSV', () => {
+  assert.equal(parseFile('a.json', JSON.stringify(MF_DEC)).kind, 'mf-transactions');
+  assert.equal(parseFile('b.json', JSON.stringify(MF_DAILY)).kind, 'mf-transactions');
+  assert.equal(parseFile('c.json', JSON.stringify(MF_BALANCES)).kind, 'mf-balances');
+  const pp = parseFile('p.csv', PAYPAY_CSV);
+  assert.equal(pp.kind, 'paypay-csv');
+  assert.equal(pp.records.length, 14);
+  assert.throws(() => parseFile('x.txt', 'hello'));
+});
+
+test('多重集合マージ: 同日同額の正当な2件は残し、ファイル間の重複だけ消す', () => {
+  const a = { fileId: 'a', records: ['x', 'x', 'y'] };
+  const b = { fileId: 'b', records: ['x', 'x', 'z'] };
+  const out = mergeMultiset([a, b], (r) => r);
+  assert.deepEqual(out.map((o) => o.record).sort(), ['x', 'x', 'y', 'z']);
+});
+
+test('多重集合マージ: 表記が変わった行は後の内容で置き換えてログに残す', () => {
+  const log = [];
+  const r = (d, desc) => ({ d, desc });
+  const out = mergeMultiset(
+    [
+      { fileId: 'a', records: [r('2030-01-01', 'ｱｲｳ'), r('2030-01-02', 'B')] },
+      { fileId: 'b', records: [r('2030-01-01', 'アイウ商店'), r('2030-01-02', 'B')] },
+    ],
+    (x) => `${x.d}|${x.desc}`,
+    { looseKeyOf: (x) => x.d, dateOf: (x) => x.d, describe: (x) => x.desc, log },
+  );
+  assert.deepEqual(out.map((o) => o.record.desc).sort(), ['B', 'アイウ商店']);
+  assert.equal(log.length, 1);
+});
+
+test('MF: 日次ファイルと重なっても重複しない／同日同額の2件は残る', () => {
+  const L = buildLedger(baseFiles(), emptyUserState());
+  const rail = L.transactions.filter((t) => t.description === 'テスト鉄道');
+  assert.equal(rail.length, 2);
+  assert.notEqual(rail[0].id, rail[1].id);
+  assert.ok(find(L, (t) => t.description === 'テストモバイル'));
+});
+
+test('冪等性: 同じファイルを2回取り込んでも件数・合計が同じ', () => {
+  const L1 = buildLedger(baseFiles(), emptyUserState());
+  const L2 = buildLedger([...baseFiles(), ...baseFiles()], emptyUserState());
+  const sum = (L) => L.transactions.reduce((s, t) => s + t.amount, 0);
+  assert.equal(L2.transactions.length, L1.transactions.length);
+  assert.equal(sum(L2), sum(L1));
+  assert.deepEqual(L2.transactions.map((t) => t.id).sort(), L1.transactions.map((t) => t.id).sort());
+});
+
+test('チャージ: RTK ペイペイと PayPay チャージを対応付けて両方を振替にする', () => {
+  const L = buildLedger(baseFiles(), emptyUserState());
+  const rtk = find(L, (t) => t.source === 'mf' && t.amount === -5000);
+  const chg = find(L, (t) => t.source === 'paypay' && t.origType === 'チャージ' && t.amount === 5000);
+  assert.equal(rtk.kind, 'transfer');
+  assert.equal(chg.kind, 'transfer');
+  assert.equal(rtk.linkedId, chg.id);
+  assert.equal(chg.linkedId, rtk.id);
+  // 対応先のない RTK は支出のまま要確認へ
+  const lone = find(L, (t) => t.source === 'mf' && t.amount === -2222);
+  assert.equal(lone.kind, 'expense');
+  assert.ok(L.reviews.some((r) => r.type === 'rtk-unmatched' && r.txId === lone.id));
+});
+
+test('チャージ: 手動対応付けと「振替として扱う」指定', () => {
+  const L0 = buildLedger(baseFiles(), emptyUserState());
+  const lone = find(L0, (t) => t.source === 'mf' && t.amount === -2222);
+  const u = { ...emptyUserState(), kindOverrides: { [lone.id]: 'transfer' } };
+  const L = buildLedger(baseFiles(), u);
+  assert.equal(L.byId.get(lone.id).kind, 'transfer');
+  assert.ok(!L.reviews.some((r) => r.txId === lone.id));
+});
+
+test('PayPayカード: 引き落としを振替にし、前月クレジット分と照合（差額はエラーにしない）', () => {
+  const L = buildLedger(baseFiles(), emptyUserState());
+  const card = find(L, (t) => /PAYPAY/.test(t.description));
+  assert.equal(card.kind, 'transfer');
+  const r = L.cardRecon[0];
+  assert.equal(r.usageMonth, '2030-01');
+  assert.equal(r.creditPayments, 30000);
+  assert.equal(r.diff, 1000);
+  assert.ok(!L.reviews.some((x) => x.txId === card.id));
+});
+
+test('PayPayカード: 利用月の CSV がなければ、引き落とし額を利用月の支出として計上（二重計上しない）', () => {
+  // 2030-02 の CSV はあるが、2030-03-27 引き落とし（2030-02 利用分）… を作るため、1月分の CSV だけを使う
+  const janOnly = PAYPAY_CSV.split('\r\n').filter((l, i) => i === 0 || l.startsWith('2030/01')).join('\r\n');
+  const mf = { transactions: [
+    { account: { name: 'サンプル銀行' }, amount: 31000, category: '食費', date: '2030-02-27', description: '口座振替 PAYPAYカ-ド', subcategory: '食料品', type: 'expense' },
+    { account: { name: 'サンプル銀行' }, amount: 45000, category: '食費', date: '2030-03-27', description: '口座振替 PAYPAYカ-ド', subcategory: '食料品', type: 'expense' },
+  ] };
+  const L = buildLedger([file('mf.json', mf), file('pp.csv', janOnly)], emptyUserState());
+  const cards = L.transactions.filter((t) => /PAYPAY/.test(t.description));
+  const feb = cards.find((t) => t.amount === -31000);
+  const mar = cards.find((t) => t.amount === -45000);
+  assert.equal(feb.kind, 'transfer'); // 1月利用分は CSV で計上済み
+  assert.equal(mar.kind, 'expense'); // 2月利用分は CSV がない → 2月の支出
+  assert.equal(mar.date, '2030-02-28');
+  assert.equal(mar.bookedFrom, '2030-03-27');
+  assert.equal(mar.category, '現金・カード');
+  const months = monthly(L.transactions);
+  assert.equal(months.get('2030-01').expense, 31000); // CSV 分
+  assert.equal(months.get('2030-02').expense, 45000); // 引き落とし額
+  assert.equal(months.get('2030-03'), undefined);
+  assert.ok(!L.reviews.some((r) => r.txId === mar.id));
+});
+
+test('ポイント: 獲得・失効は収支に含めず、ポイント払い分は支出に含める', () => {
+  const L = buildLedger(baseFiles(), emptyUserState());
+  const earned = find(L, (t) => t.kind === 'point' && t.amount === 15);
+  const pay = find(L, (t) => t.raw?.txNo === '90000000000000000004' && t.origType === '支払い');
+  assert.equal(earned.linkedId, pay.id);
+  const jan = monthly(L.transactions).get('2030-01');
+  assert.equal(jan.expense, 31000); // ポイント払い 1,000 円を含む
+  assert.equal(jan.income, 0);
+  const pts = pointSummary(L.transactions);
+  assert.equal(pts.get('2030-01').used, 1000);
+  assert.equal(pts.get('2030-02').earned, 15);
+  assert.equal(pts.get('2030-02').expired, 100);
+});
+
+test('返金・送金・受け取り・請求書払い・投資・ギフトカード・未知の取引内容', () => {
+  const L = buildLedger(baseFiles(), emptyUserState());
+  const refund = find(L, (t) => t.origType === '返金');
+  const orig = find(L, (t) => t.raw?.txNo === '90000000000000000005');
+  assert.equal(refund.kind, 'refund');
+  assert.equal(refund.linkedId, orig.id);
+  assert.equal(refund.category, orig.category);
+  assert.equal(find(L, (t) => t.origType === '送った金額').kind, 'expense');
+  assert.equal(find(L, (t) => t.origType === '受け取った金額').kind, 'income');
+  assert.equal(find(L, (t) => t.origType === '請求書払い').kind, 'expense');
+  assert.equal(find(L, (t) => t.origType === '投資').kind, 'transfer');
+  const gift = find(L, (t) => t.origType === 'チャージ' && t.amount === 2000);
+  assert.equal(gift.kind, 'income'); // 受け取ったギフトカードは収入
+  assert.equal(gift.subcategory, '一時所得');
+  assert.ok(L.reviews.some((r) => r.type === 'unknown-content'));
+  // 返金は同カテゴリの支出を相殺する
+  const feb = monthly(L.transactions).get('2030-02');
+  const conv = feb.byCategory.get('食費');
+  assert.equal(conv, 1500); // 1,500 + 3,000 - 3,000
+});
+
+test('カテゴリ: 手動修正が辞書に学習され、同じチェーンの他店舗にも適用される', () => {
+  const files = baseFiles();
+  const L = buildLedger(files, emptyUserState());
+  const a = find(L, (t) => t.merchant === 'テストマート - 本店');
+  assert.equal(a.category, '未分類');
+  const u = withCategoryEdit(emptyUserState(), a, { category: '日用品', subcategory: '日用品' }, 'merchant', learnKeyFor);
+  const L2 = buildLedger(files, u);
+  assert.equal(find(L2, (t) => t.merchant === 'テストマート - 本店').category, '日用品');
+  assert.equal(find(L2, (t) => t.merchant === 'テストマート - 駅前店').category, '日用品');
+  // この行だけの修正
+  const u3 = withCategoryEdit(u, a, { category: '趣味・娯楽', subcategory: '本' }, 'row', learnKeyFor);
+  const L3 = buildLedger(files, u3);
+  assert.equal(L3.byId.get(a.id).category, '趣味・娯楽');
+  assert.equal(find(L3, (t) => t.merchant === 'テストマート - 駅前店').category, '日用品');
+});
+
+test('組み込みルール: コンビニは食費/食料品', () => {
+  const L = buildLedger(baseFiles(), emptyUserState());
+  const fm = find(L, (t) => t.merchant === 'ファミリーマート - テスト店' && t.kind === 'expense');
+  assert.equal(fm.category, '食費');
+  assert.equal(fm.categorySource, 'rule');
+});
+
+test('PayPay 分析: 店別・支払い方法別', () => {
+  const L = buildLedger(baseFiles(), emptyUserState());
+  const a = paypayAnalysis(L.transactions, { from: '2030-01-01', to: '2030-01-31' });
+  assert.equal(a.total, 31000);
+  assert.equal(a.methods.credit, 30000);
+  assert.equal(a.methods.point, 1000);
+  assert.equal(a.stores[0].name, 'テストマート');
+  assert.equal(a.stores[0].count, 2);
+});
+
+test('資産推移・予算・固定費', () => {
+  const L = buildLedger(baseFiles(), emptyUserState());
+  const s = assetSeries(L.balances);
+  assert.deepEqual(s.map((x) => x.net), [480000, 575000]);
+  const months = monthly(L.transactions);
+  const b = budgetUsage(months, '2030-02', { 交通費: 2000 });
+  assert.equal(b[0].spent, 2400);
+  assert.ok(b[0].rate > 1);
+
+  const mk = (m, amount, desc = 'テスト動画配信') => ({ id: `${m}-${desc}`, source: 'mf', date: `2030-${m}-05`, amount: -amount, description: desc, merchant: desc, account: 'カード', category: '通信費', subcategory: '情報サービス', categorySource: 'mf', kind: 'expense', origType: 'expense', fileId: 'x', raw: {} });
+  const txs = ['01', '02', '03', '04', '05'].map((m) => mk(m, 990)).concat([mk('02', 5000, 'たまたま'), mk('03', 300, 'たまたま')]);
+  const f = detectFixedCosts(txs);
+  assert.equal(f.length, 1);
+  assert.equal(f[0].monthlyAmount, 990);
+});
+
+test('定期支出：金額は変わるが毎月同じ日ごろの引き落としを検出し、固定費・日常の買い物は除く', () => {
+  const mk = (/** @type {string} */ date, /** @type {number} */ amount, desc = 'テストカード', source = 'mf') => ({ id: `${date}-${desc}-${amount}`, source, date, amount: -amount, description: desc, merchant: desc, account: '銀行', category: '現金・カード', subcategory: 'カード引き落とし', categorySource: 'mf', kind: 'expense', origType: 'expense', fileId: 'x', raw: {} });
+  const txs = [
+    // 26日引き落とし（土日で 28〜29日にずれる月あり）
+    mk('2030-01-26', 41000), mk('2030-02-28', 18500), mk('2030-03-26', 63200), mk('2030-04-29', 25000), mk('2030-05-26', 33000),
+    // 固定費（同額）は定期支出に出さない
+    ...['01', '02', '03', '04', '05'].map((m) => mk(`2030-${m}-10`, 990, 'テスト動画配信')),
+    // 日常の買い物（月に何度も）は出さない
+    ...['01', '02', '03', '04', '05'].flatMap((m) => ['03', '12', '20'].map((d) => mk(`2030-${m}-${d}`, 500 + Number(d), 'テストスーパー'))),
+    // PayPay の店舗払いは対象外
+    ...['01', '02', '03', '04', '05'].map((m) => mk(`2030-${m}-26`, 1000 + Number(m), 'テスト店', 'paypay')),
+  ];
+  const r = detectRecurring(txs);
+  assert.deepEqual(r.map((x) => x.merchant), ['テストカード']);
+  assert.equal(r[0].months, 5);
+  assert.equal(r[0].minAmount, 18500);
+  assert.equal(r[0].maxAmount, 63200);
+  assert.equal(r[0].typicalDay, 26);
+  assert.equal(r[0].cadence, 1);
+
+  // 隔月（水道料金）
+  const water = ['01', '03', '05', '07', '09'].map((m, i) => mk(`2030-${m}-26`, 8000 + i * 700, 'テスト水道'));
+  const w = detectRecurring(water);
+  assert.equal(w.length, 1);
+  assert.equal(w[0].cadence, 2);
+  assert.equal(w[0].monthlyAmount, Math.round(w[0].averageAmount / 2));
+});
+
+test('Drive 取り込み：対象ファイル名と版の判定', async () => {
+  const { TARGET_FILE, fileVersion } = await import('../src/drive.js');
+  for (const n of ['mf-transactions-2030-01-01.json', 'mf-2030-balances.json', 'paypay-2030.csv', 'PayPay-203001.CSV']) assert.ok(TARGET_FILE.test(n), n);
+  for (const n of ['memo.txt', 'mf-notes.txt', 'backup.kakeibo', 'other.csv', 'x-mf-a.json']) assert.ok(!TARGET_FILE.test(n), n);
+  assert.equal(fileVersion({ id: 'a', name: 'x', md5Checksum: 'abc', modifiedTime: 't' }), 'abc');
+  assert.equal(fileVersion({ id: 'a', name: 'x', modifiedTime: 't' }), 't');
+});

@@ -1,0 +1,386 @@
+// @ts-check
+/** 集計・分析（DOM 非依存、純関数） */
+import { addMonths, chainName, dictKey, median, monthOf, normText } from './util.js';
+
+/**
+ * @typedef {import('./ledger.js').Tx} Tx
+ * @typedef {import('./ledger.js').Ledger} Ledger
+ */
+
+/** 収支に含める明細か（振替・ポイント調整は含めない）。 @param {Tx} t */
+export function isCashflow(t) {
+  return t.kind === 'expense' || t.kind === 'income' || t.kind === 'refund';
+}
+
+/** 支出額（正の値）への寄与。返金は支出の相殺としてマイナスに働く。 @param {Tx} t */
+export function expenseOf(t) {
+  if (t.kind === 'expense') return -t.amount;
+  if (t.kind === 'refund') return -t.amount;
+  return 0;
+}
+
+/** @param {Tx} t */
+export function incomeOf(t) {
+  return t.kind === 'income' ? t.amount : 0;
+}
+
+/**
+ * @typedef {object} TxFilter
+ * @property {string} [from]  YYYY-MM-DD
+ * @property {string} [to]
+ * @property {string} [account]
+ * @property {string} [category]
+ * @property {string} [subcategory]
+ * @property {string} [keyword]
+ * @property {number} [minAmount] 絶対値
+ * @property {number} [maxAmount]
+ * @property {string} [kind]   expense/income/transfer/refund/point/cashflow
+ * @property {string} [source] mf/paypay
+ */
+
+/**
+ * @param {Tx[]} txs
+ * @param {TxFilter} f
+ */
+export function filterTx(txs, f) {
+  const kw = f.keyword ? normText(f.keyword).toLowerCase() : '';
+  return txs.filter((t) => {
+    if (f.from && t.date < f.from) return false;
+    if (f.to && t.date > f.to) return false;
+    if (f.account && t.account !== f.account) return false;
+    if (f.category && t.category !== f.category) return false;
+    if (f.subcategory && t.subcategory !== f.subcategory) return false;
+    if (f.source && t.source !== f.source) return false;
+    if (f.kind) {
+      if (f.kind === 'cashflow' ? !isCashflow(t) : t.kind !== f.kind) return false;
+    }
+    const a = Math.abs(t.amount);
+    if (f.minAmount != null && a < f.minAmount) return false;
+    if (f.maxAmount != null && a > f.maxAmount) return false;
+    if (kw) {
+      const hay = `${t.description} ${t.merchant} ${t.memo ?? ''} ${t.note ?? ''} ${t.category} ${t.subcategory}`.toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    return true;
+  });
+}
+
+/**
+ * @typedef {{month: string, income: number, expense: number, net: number,
+ *   byCategory: Map<string, number>, bySub: Map<string, number>, incomeByCategory: Map<string, number>}} MonthSummary
+ */
+
+/**
+ * 月別の収入・支出・カテゴリ別内訳。
+ * @param {Tx[]} txs
+ * @returns {Map<string, MonthSummary>}
+ */
+export function monthly(txs) {
+  /** @type {Map<string, MonthSummary>} */
+  const out = new Map();
+  for (const t of txs) {
+    if (!isCashflow(t)) continue;
+    const m = monthOf(t.date);
+    let s = out.get(m);
+    if (!s) {
+      s = { month: m, income: 0, expense: 0, net: 0, byCategory: new Map(), bySub: new Map(), incomeByCategory: new Map() };
+      out.set(m, s);
+    }
+    const e = expenseOf(t);
+    const i = incomeOf(t);
+    s.expense += e;
+    s.income += i;
+    if (e) {
+      s.byCategory.set(t.category, (s.byCategory.get(t.category) ?? 0) + e);
+      const sk = `${t.category}/${t.subcategory}`;
+      s.bySub.set(sk, (s.bySub.get(sk) ?? 0) + e);
+    }
+    if (i) s.incomeByCategory.set(t.subcategory || t.category, (s.incomeByCategory.get(t.subcategory || t.category) ?? 0) + i);
+  }
+  for (const s of out.values()) s.net = s.income - s.expense;
+  return new Map([...out.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+}
+
+/**
+ * 前月比・前年同月比。
+ * @param {Map<string, MonthSummary>} months
+ * @param {string} month
+ */
+export function compare(months, month) {
+  const cur = months.get(month);
+  const prev = months.get(addMonths(month, -1));
+  const yoy = months.get(addMonths(month, -12));
+  const ratio = (/** @type {number} */ a, /** @type {number|undefined} */ b) => (b ? (a - b) / b : null);
+  return {
+    cur,
+    prev,
+    yoy,
+    expenseMoM: cur && prev ? ratio(cur.expense, prev.expense) : null,
+    expenseYoY: cur && yoy ? ratio(cur.expense, yoy.expense) : null,
+    incomeMoM: cur && prev ? ratio(cur.income, prev.income) : null,
+    incomeYoY: cur && yoy ? ratio(cur.income, yoy.income) : null,
+  };
+}
+
+/**
+ * 日別の収入・支出（カレンダー用）。
+ * @param {Tx[]} txs
+ * @param {string} month YYYY-MM
+ */
+export function daily(txs, month) {
+  /** @type {Map<string, {income: number, expense: number, count: number}>} */
+  const out = new Map();
+  for (const t of txs) {
+    if (!isCashflow(t) || monthOf(t.date) !== month) continue;
+    const d = out.get(t.date) ?? { income: 0, expense: 0, count: 0 };
+    d.income += incomeOf(t);
+    d.expense += expenseOf(t);
+    d.count++;
+    out.set(t.date, d);
+  }
+  return out;
+}
+
+/**
+ * 予算の消化率。
+ * @param {Map<string, MonthSummary>} months
+ * @param {string} month
+ * @param {Record<string, number>} budgets 大項目 → 月予算
+ */
+export function budgetUsage(months, month, budgets) {
+  const s = months.get(month);
+  return Object.entries(budgets)
+    .filter(([, b]) => b > 0)
+    .map(([category, budget]) => {
+      const spent = s?.byCategory.get(category) ?? 0;
+      return { category, budget, spent, rate: spent / budget, remaining: budget - spent };
+    })
+    .sort((a, b) => b.rate - a.rate);
+}
+
+/** 固定費判定用に取引先名を丸める（月表記・数字の揺れを除く）。 @param {string} s */
+export function fixedCostKey(s) {
+  return dictKey(chainName(s)).replace(/[0-9０-９]+/g, '#');
+}
+
+/**
+ * 固定費の検出：同じ取引先で、3か月以上・対象期間の6割以上の月に、ほぼ同額（中央値±15%）の支出があるもの。
+ * @param {Tx[]} txs
+ * @param {{months?: number, tolerance?: number}} [opt]
+ */
+export function detectFixedCosts(txs, opt = {}) {
+  const span = opt.months ?? 12;
+  const tol = opt.tolerance ?? 0.15;
+  const expenses = txs.filter((t) => t.kind === 'expense');
+  if (!expenses.length) return [];
+  const last = expenses.reduce((m, t) => (t.date > m ? t.date : m), '');
+  const fromMonth = addMonths(monthOf(last), -(span - 1));
+  /** @type {Map<string, Tx[]>} */
+  const groups = new Map();
+  for (const t of expenses) {
+    if (monthOf(t.date) < fromMonth) continue;
+    const k = `${fixedCostKey(t.merchant)}|${t.account}`;
+    groups.set(k, [...(groups.get(k) ?? []), t]);
+  }
+  const firstMonth = expenses.reduce((m, t) => (monthOf(t.date) < m ? monthOf(t.date) : m), monthOf(last));
+  const effectiveSpan = Math.min(span, monthsBetween(firstMonth > fromMonth ? firstMonth : fromMonth, monthOf(last)));
+  const out = [];
+  for (const g of groups.values()) {
+    /** @type {Map<string, number>} */
+    const perMonth = new Map();
+    for (const t of g) perMonth.set(monthOf(t.date), (perMonth.get(monthOf(t.date)) ?? 0) - t.amount);
+    const amounts = [...perMonth.values()];
+    const med = median(amounts);
+    if (med <= 0) continue;
+    const steady = amounts.filter((a) => Math.abs(a - med) <= med * tol);
+    if (steady.length < 3 || steady.length < effectiveSpan * 0.6) continue;
+    const latest = g.reduce((a, b) => (a.date > b.date ? a : b));
+    const days = g.map((t) => Number(t.date.slice(8, 10)));
+    out.push({
+      merchant: latest.description,
+      account: latest.account,
+      category: latest.category,
+      subcategory: latest.subcategory,
+      monthlyAmount: Math.round(med),
+      months: steady.length,
+      lastDate: latest.date,
+      typicalDay: Math.round(median(days)),
+      annual: Math.round(med * 12),
+    });
+  }
+  return out.sort((a, b) => b.monthlyAmount - a.monthlyAmount);
+}
+
+/**
+ * 定期支出（金額は変わるが、毎月または隔月の同じ日ごろに同じ取引先・口座から出ていく支出。口座振替のカード代・公共料金など）。
+ * 固定費（ほぼ同額）として検出されたものは除く。PayPay の店舗払いは対象外。
+ * @param {Tx[]} txs
+ * @param {{months?: number, dayTolerance?: number}} [opt]
+ */
+export function detectRecurring(txs, opt = {}) {
+  const span = opt.months ?? 12;
+  const dayTol = opt.dayTolerance ?? 4;
+  const expenses = txs.filter((t) => t.kind === 'expense' && t.source !== 'paypay');
+  if (!expenses.length) return [];
+  const last = expenses.reduce((m, t) => (t.date > m ? t.date : m), '');
+  const fromMonth = addMonths(monthOf(last), -(span - 1));
+  const firstMonth = expenses.reduce((m, t) => (monthOf(t.date) < m ? monthOf(t.date) : m), monthOf(last));
+  const effectiveSpan = Math.min(span, monthsBetween(firstMonth > fromMonth ? firstMonth : fromMonth, monthOf(last)));
+  const fixedKeys = new Set(detectFixedCosts(txs, { months: span }).map((x) => `${fixedCostKey(x.merchant)}|${x.account}`));
+  /** @type {Map<string, Tx[]>} */
+  const groups = new Map();
+  for (const t of expenses) {
+    if (monthOf(t.date) < fromMonth) continue;
+    const k = `${fixedCostKey(t.merchant)}|${t.account}`;
+    if (fixedKeys.has(k)) continue;
+    groups.set(k, [...(groups.get(k) ?? []), t]);
+  }
+  /** 月をまたぐ日付の差（26日と翌月1日は5日差）。 @param {number} a @param {number} b */
+  const dayGap = (a, b) => Math.min(Math.abs(a - b), 31 - Math.abs(a - b));
+  const out = [];
+  for (const g of groups.values()) {
+    /** @type {Map<string, Tx[]>} */
+    const perMonth = new Map();
+    for (const t of g) perMonth.set(monthOf(t.date), [...(perMonth.get(monthOf(t.date)) ?? []), t]);
+    // 月に1〜2回だけ出ていく取引先に限る（日常の買い物を除く）
+    const months = [...perMonth.values()];
+    if (months.filter((m) => m.length <= 2).length < months.length * 0.8) continue;
+    const day = Math.round(median(g.map((t) => Number(t.date.slice(8, 10)))));
+    /** @type {number[]} */
+    const amounts = [];
+    /** @type {string[]} */
+    const hitMonths = [];
+    for (const [ym, m] of [...perMonth.entries()].sort()) {
+      const hit = m.filter((t) => dayGap(Number(t.date.slice(8, 10)), day) <= dayTol);
+      if (!hit.length) continue;
+      amounts.push(-hit.reduce((s, t) => s + t.amount, 0));
+      hitMonths.push(ym);
+    }
+    if (amounts.length < 3) continue;
+    // 毎月か隔月か（水道料金などは2か月ごと）
+    const gaps = hitMonths.slice(1).map((ym, i) => monthsBetween(hitMonths[i], ym) - 1);
+    const bimonthly = gaps.filter((g) => g === 2).length >= gaps.length * 0.8;
+    const cadence = bimonthly ? 2 : 1;
+    if (amounts.length < (effectiveSpan / cadence) * 0.6) continue;
+    // 隔月は日付の揃い方が偶然でも起きやすいので、検出月以外の月にその取引先の支出がないことも条件にする
+    if (bimonthly && perMonth.size > hitMonths.length) continue;
+    const latest = g.reduce((a, b) => (a.date > b.date ? a : b));
+    const avg = amounts.reduce((s, a) => s + a, 0) / amounts.length;
+    out.push({
+      merchant: latest.description,
+      account: latest.account,
+      category: latest.category,
+      subcategory: latest.subcategory,
+      cadence,
+      averageAmount: Math.round(avg),
+      monthlyAmount: Math.round(avg / cadence),
+      minAmount: Math.min(...amounts),
+      maxAmount: Math.max(...amounts),
+      lastAmount: -latest.amount,
+      months: amounts.length,
+      lastDate: latest.date,
+      typicalDay: day,
+    });
+  }
+  return out.sort((a, b) => b.averageAmount - a.averageAmount);
+}
+
+/** @param {string} a YYYY-MM @param {string} b */
+function monthsBetween(a, b) {
+  const [ya, ma] = a.split('-').map(Number);
+  const [yb, mb] = b.split('-').map(Number);
+  return (yb - ya) * 12 + (mb - ma) + 1;
+}
+
+/**
+ * PayPay 分析。
+ * @param {Tx[]} txs
+ * @param {{from?: string, to?: string}} [range]
+ */
+export function paypayAnalysis(txs, range = {}) {
+  const pays = txs.filter(
+    (t) => t.source === 'paypay' && t.kind === 'expense' && t.origType !== '送った金額' && (!range.from || t.date >= range.from) && (!range.to || t.date <= range.to),
+  );
+  /** @type {Map<string, {name: string, total: number, count: number, category: string}>} */
+  const stores = new Map();
+  /** @type {Map<string, {total: number, credit: number, point: number, balance: number, other: number, count: number}>} */
+  const months = new Map();
+  const methods = { credit: 0, point: 0, balance: 0, other: 0 };
+  for (const t of pays) {
+    const name = chainName(t.merchant);
+    const s = stores.get(name) ?? { name, total: 0, count: 0, category: t.category };
+    s.total += -t.amount;
+    s.count++;
+    stores.set(name, s);
+    const m = monthOf(t.date);
+    const ms = months.get(m) ?? { total: 0, credit: 0, point: 0, balance: 0, other: 0, count: 0 };
+    ms.total += -t.amount;
+    ms.count++;
+    for (const k of /** @type {const} */ (['credit', 'point', 'balance', 'other'])) {
+      ms[k] += t.payment?.[k] ?? 0;
+      methods[k] += t.payment?.[k] ?? 0;
+    }
+    months.set(m, ms);
+  }
+  return {
+    payments: pays,
+    total: pays.reduce((s, t) => s - t.amount, 0),
+    methods,
+    stores: [...stores.values()].sort((a, b) => b.total - a.total),
+    months: new Map([...months.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1))),
+  };
+}
+
+/**
+ * ポイントの増減（収支には含めない）。
+ * @param {Tx[]} txs
+ */
+export function pointSummary(txs) {
+  /** @type {Map<string, {earned: number, used: number, expired: number, cancelled: number}>} */
+  const months = new Map();
+  for (const t of txs) {
+    if (t.source !== 'paypay') continue;
+    const m = monthOf(t.date);
+    const s = months.get(m) ?? { earned: 0, used: 0, expired: 0, cancelled: 0 };
+    if (t.kind === 'point') {
+      if (/失効/.test(t.description)) s.expired += -t.amount;
+      else if (/取消/.test(t.description)) s.cancelled += -t.amount;
+      else s.earned += t.amount;
+    } else if (t.kind === 'expense') {
+      s.used += t.payment?.point ?? 0;
+    }
+    months.set(m, s);
+  }
+  return new Map([...months.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+}
+
+/**
+ * 残高スナップショットから資産・負債・純資産。
+ * @param {Ledger['balances']} balances
+ */
+export function assetSeries(balances) {
+  return balances.map((b) => {
+    let assets = 0;
+    let liabilities = 0;
+    for (const c of b.categories) {
+      for (const a of c.accounts ?? []) {
+        if (a.amount >= 0) assets += a.amount;
+        else liabilities += -a.amount;
+      }
+    }
+    return { date: b.date, assets, liabilities, net: assets - liabilities, categories: b.categories };
+  });
+}
+
+/**
+ * 口座一覧（最新スナップショット）。
+ * @param {Ledger['balances']} balances
+ */
+export function latestAccounts(balances) {
+  const last = balances[balances.length - 1];
+  if (!last) return null;
+  return {
+    date: last.date,
+    categories: last.categories.map((c) => ({ name: c.name, amount: c.amount, accounts: [...(c.accounts ?? [])].sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount)) })),
+  };
+}

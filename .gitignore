@@ -1,0 +1,29 @@
+# ===== 実データは絶対にコミットしない =====
+# マネーフォワード / PayPay の取り込みファイル・バックアップ
+*.json
+*.csv
+*.kakeibo
+*.enc
+mf-*
+paypay-*
+data/
+private/
+backup*/
+
+# リポジトリで管理する JSON はここで明示的に許可する（実データを置かないこと）
+!package.json
+!package-lock.json
+!tsconfig.json
+!manifest.webmanifest
+# テスト用ダミーデータ（架空の値のみ）
+!tests/fixtures/
+!tests/fixtures/**
+
+# 環境・ツール
+node_modules/
+.env
+.env.*
+.DS_Store
+.wrangler/
+.vscode/
+*.log

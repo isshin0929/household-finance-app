@@ -1,0 +1,15 @@
+{
+  "name": "household-finance-app",
+  "private": true,
+  "type": "module",
+  "description": "マネーフォワード ME の明細と PayPay 取引履歴を統合する家計簿 PWA（データは端末内のみ）",
+  "scripts": {
+    "test": "node --test \"tests/*.test.js\"",
+    "typecheck": "tsc -p tsconfig.json",
+    "verify": "node scripts/verify.mjs",
+    "serve": "python3 -m http.server 8080 --bind 127.0.0.1"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,290 @@
+// @ts-check
+/**
+ * 自前 SVG グラフ（外部ライブラリなし）。色は CSS 変数（--series-N 等）で指定し、ライト/ダークを CSS 側で切り替える。
+ */
+import { h, s } from './dom.js';
+import { formatYen } from '../core/util.js';
+
+/** @param {number} n */
+function compactYen(n) {
+  const a = Math.abs(n);
+  const sign = n < 0 ? '-' : '';
+  if (a >= 1e8) return `${sign}${(a / 1e8).toFixed(a >= 1e9 ? 0 : 1)}億`;
+  if (a >= 1e4) return `${sign}${Math.round(a / 1e4).toLocaleString('ja-JP')}万`;
+  return `${sign}${Math.round(a).toLocaleString('ja-JP')}`;
+}
+
+/** きりのよい目盛り。 @param {number} min @param {number} max @param {number} count */
+function niceTicks(min, max, count = 4) {
+  if (min === max) max = min + 1;
+  const span = max - min;
+  const step0 = span / count;
+  const mag = 10 ** Math.floor(Math.log10(step0));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((x) => x >= step0) ?? step0;
+  const lo = Math.floor(min / step) * step;
+  const hi = Math.ceil(max / step) * step;
+  const ticks = [];
+  for (let v = lo; v <= hi + step / 2; v += step) ticks.push(Math.round(v));
+  return ticks;
+}
+
+/** 共通ツールチップ。 */
+function tooltipLayer() {
+  const tip = h('div', { class: 'chart-tip', role: 'status', hidden: true });
+  /** @param {number} x @param {number} y @param {(string|Node)[]} lines */
+  const show = (x, y, lines) => {
+    tip.replaceChildren(...lines.map((l) => (typeof l === 'string' ? h('div', null, l) : l)));
+    tip.hidden = false;
+    const host = /** @type {HTMLElement} */ (tip.parentElement);
+    const w = host.clientWidth;
+    tip.style.left = `${Math.min(Math.max(x + 12, 4), Math.max(4, w - tip.offsetWidth - 4))}px`;
+    tip.style.top = `${Math.max(y - tip.offsetHeight - 8, 0)}px`;
+  };
+  const hide = () => {
+    tip.hidden = true;
+  };
+  return { tip, show, hide };
+}
+
+/** @param {string} color @param {string} label */
+function swatchLine(color, label) {
+  return h('div', { class: 'tip-row' }, h('span', { class: 'sw', style: { background: color } }), label);
+}
+
+/**
+ * 折れ線グラフ（時系列）。
+ * @param {object} o
+ * @param {string[]} o.labels       x 軸ラベル（日付など）
+ * @param {{name: string, color: string, values: (number|null)[]}[]} o.series
+ * @param {string} o.title          スクリーンリーダー向け
+ * @param {number} [o.height]
+ */
+export function lineChart(o) {
+  const W = 640;
+  const H = o.height ?? 240;
+  const pad = { l: 52, r: 12, t: 12, b: 28 };
+  const all = o.series.flatMap((x) => x.values.filter((v) => v != null)).map(Number);
+  const ticks = niceTicks(Math.min(0, ...all), Math.max(...all, 1));
+  const y0 = ticks[0];
+  const y1 = ticks[ticks.length - 1];
+  const n = o.labels.length;
+  const X = (/** @type {number} */ i) => pad.l + (n <= 1 ? (W - pad.l - pad.r) / 2 : (i * (W - pad.l - pad.r)) / (n - 1));
+  const Y = (/** @type {number} */ v) => pad.t + ((y1 - v) * (H - pad.t - pad.b)) / (y1 - y0);
+  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': o.title });
+  for (const t of ticks) {
+    svg.append(s('line', { x1: pad.l, x2: W - pad.r, y1: Y(t), y2: Y(t), class: t === 0 ? 'axis' : 'grid' }));
+    svg.append(s('text', { x: pad.l - 6, y: Y(t) + 4, class: 'tick', 'text-anchor': 'end' }, compactYen(t)));
+  }
+  const every = Math.max(1, Math.ceil(n / 7));
+  o.labels.forEach((l, i) => {
+    if (i % every === 0 || i === n - 1) svg.append(s('text', { x: X(i), y: H - 8, class: 'tick', 'text-anchor': 'middle' }, l));
+  });
+  for (const sr of o.series) {
+    let d = '';
+    sr.values.forEach((v, i) => {
+      if (v == null) return;
+      d += `${d ? 'L' : 'M'}${X(i).toFixed(1)},${Y(v).toFixed(1)}`;
+    });
+    svg.append(s('path', { d, class: 'line', style: { stroke: sr.color } }));
+    sr.values.forEach((v, i) => {
+      if (v != null && n <= 40) svg.append(s('circle', { cx: X(i), cy: Y(v), r: 3, class: 'dot', style: { fill: sr.color } }));
+    });
+  }
+  const cross = s('line', { y1: pad.t, y2: H - pad.b, class: 'crosshair', visibility: 'hidden' });
+  svg.append(cross);
+  const wrap = h('div', { class: 'chart-wrap' }, svg);
+  const { tip, show, hide } = tooltipLayer();
+  wrap.append(tip);
+  const hit = s('rect', { x: pad.l, y: pad.t, width: W - pad.l - pad.r, height: H - pad.t - pad.b, class: 'hit' });
+  svg.append(hit);
+  const move = (/** @type {PointerEvent} */ e) => {
+    const r = svg.getBoundingClientRect();
+    const px = ((e.clientX - r.left) / r.width) * W;
+    const i = Math.max(0, Math.min(n - 1, Math.round(((px - pad.l) / (W - pad.l - pad.r)) * (n - 1))));
+    cross.setAttribute('x1', String(X(i)));
+    cross.setAttribute('x2', String(X(i)));
+    cross.setAttribute('visibility', 'visible');
+    show((X(i) / W) * r.width, e.clientY - r.top, [
+      h('strong', null, o.labels[i]),
+      ...o.series.map((sr) => swatchLine(sr.color, `${sr.name} ${sr.values[i] == null ? '—' : formatYen(/** @type {number} */ (sr.values[i]))}`)),
+    ]);
+  };
+  hit.addEventListener('pointermove', move);
+  hit.addEventListener('pointerdown', move);
+  hit.addEventListener('pointerleave', () => {
+    cross.setAttribute('visibility', 'hidden');
+    hide();
+  });
+  return h('figure', { class: 'figure' }, o.series.length > 1 ? legend(o.series) : null, wrap);
+}
+
+/** @param {{name: string, color: string}[]} items */
+export function legend(items) {
+  return h('div', { class: 'legend' }, items.map((i) => h('span', { class: 'legend-item' }, h('span', { class: 'sw', style: { background: i.color } }), i.name)));
+}
+
+/**
+ * 縦棒グラフ（グループ）。
+ * @param {object} o
+ * @param {string[]} o.labels
+ * @param {{name: string, color: string, values: number[]}[]} o.series
+ * @param {string} o.title
+ * @param {number} [o.height]
+ * @param {(i: number) => void} [o.onSelect]
+ */
+export function barChart(o) {
+  const W = 640;
+  const H = o.height ?? 240;
+  const pad = { l: 52, r: 8, t: 12, b: 28 };
+  const all = o.series.flatMap((x) => x.values);
+  const ticks = niceTicks(Math.min(0, ...all), Math.max(...all, 1));
+  const y0 = ticks[0];
+  const y1 = ticks[ticks.length - 1];
+  const n = o.labels.length;
+  const band = (W - pad.l - pad.r) / Math.max(1, n);
+  const gap = 2;
+  const barW = Math.max(2, Math.min(28, (band * 0.72 - gap * (o.series.length - 1)) / o.series.length));
+  const Y = (/** @type {number} */ v) => pad.t + ((y1 - v) * (H - pad.t - pad.b)) / (y1 - y0);
+  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': o.title });
+  for (const t of ticks) {
+    svg.append(s('line', { x1: pad.l, x2: W - pad.r, y1: Y(t), y2: Y(t), class: t === 0 ? 'axis' : 'grid' }));
+    svg.append(s('text', { x: pad.l - 6, y: Y(t) + 4, class: 'tick', 'text-anchor': 'end' }, compactYen(t)));
+  }
+  const wrap = h('div', { class: 'chart-wrap' }, svg);
+  const { tip, show, hide } = tooltipLayer();
+  wrap.append(tip);
+  const every = Math.max(1, Math.ceil(n / 12));
+  o.labels.forEach((l, i) => {
+    const groupW = barW * o.series.length + gap * (o.series.length - 1);
+    const gx = pad.l + band * i + (band - groupW) / 2;
+    o.series.forEach((sr, j) => {
+      const v = sr.values[i] ?? 0;
+      const top = Y(Math.max(0, v));
+      const bot = Y(Math.min(0, v));
+      svg.append(s('path', { d: roundedBar(gx + j * (barW + gap), top, barW, Math.max(0.5, bot - top), v >= 0), class: 'bar', style: { fill: sr.color } }));
+    });
+    if (i % every === 0) svg.append(s('text', { x: pad.l + band * i + band / 2, y: H - 8, class: 'tick', 'text-anchor': 'middle' }, l));
+    const hit = s('rect', { x: pad.l + band * i, y: pad.t, width: band, height: H - pad.t - pad.b, class: 'hit' + (o.onSelect ? ' clickable' : '') });
+    const move = (/** @type {PointerEvent} */ e) => {
+      const r = svg.getBoundingClientRect();
+      show(((pad.l + band * i + band / 2) / W) * r.width, e.clientY - r.top, [h('strong', null, l), ...o.series.map((sr) => swatchLine(sr.color, `${sr.name} ${formatYen(sr.values[i] ?? 0)}`))]);
+    };
+    hit.addEventListener('pointermove', move);
+    hit.addEventListener('pointerleave', hide);
+    if (o.onSelect) hit.addEventListener('click', () => o.onSelect?.(i));
+    svg.append(hit);
+  });
+  return h('figure', { class: 'figure' }, o.series.length > 1 ? legend(o.series) : null, wrap);
+}
+
+/** 先端だけ角丸（4px）の棒。 @param {number} x @param {number} y @param {number} w @param {number} hgt @param {boolean} up */
+function roundedBar(x, y, w, hgt, up) {
+  const r = Math.min(4, w / 2, hgt);
+  if (up) return `M${x},${y + hgt}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + hgt}Z`;
+  return `M${x},${y}V${y + hgt - r}Q${x},${y + hgt} ${x + r},${y + hgt}H${x + w - r}Q${x + w},${y + hgt} ${x + w},${y + hgt - r}V${y}Z`;
+}
+
+/**
+ * ドーナツ（構成比）。8色を超える分は「その他」にまとめる。
+ * @param {object} o
+ * @param {{name: string, value: number}[]} o.items  大きい順
+ * @param {string} o.title
+ * @param {(name: string) => void} [o.onSelect]
+ */
+export function donut(o) {
+  const MAX = 7;
+  const items = o.items.filter((i) => i.value > 0);
+  const top = items.slice(0, MAX);
+  const rest = items.slice(MAX).reduce((a, b) => a + b.value, 0);
+  const parts = rest > 0 ? [...top, { name: 'その他', value: rest }] : top;
+  const total = parts.reduce((a, b) => a + b.value, 0);
+  const R = 80;
+  const r0 = 52;
+  const svg = s('svg', { viewBox: '-100 -100 200 200', class: 'chart donut', role: 'img', 'aria-label': o.title });
+  const wrap = h('div', { class: 'chart-wrap donut-wrap' }, svg);
+  const { tip, show, hide } = tooltipLayer();
+  wrap.append(tip);
+  let a = -Math.PI / 2;
+  parts.forEach((p, i) => {
+    const frac = p.value / total;
+    const a2 = a + frac * Math.PI * 2;
+    const color = p.name === 'その他' && rest > 0 ? 'var(--other)' : `var(--series-${(i % 8) + 1})`;
+    const path = s('path', { d: arc(R, r0, a, a2), class: 'slice' + (o.onSelect && p.name !== 'その他' ? ' clickable' : ''), style: { fill: color } });
+    path.addEventListener('pointermove', (e) => {
+      const r = svg.getBoundingClientRect();
+      show(e.clientX - r.left, e.clientY - r.top, [h('strong', null, p.name), `${formatYen(p.value)}（${(frac * 100).toFixed(1)}%）`]);
+    });
+    path.addEventListener('pointerleave', hide);
+    if (o.onSelect && p.name !== 'その他') path.addEventListener('click', () => o.onSelect?.(p.name));
+    svg.append(path);
+    a = a2;
+  });
+  svg.append(s('text', { x: 0, y: -4, 'text-anchor': 'middle', class: 'donut-label' }, '合計'));
+  svg.append(s('text', { x: 0, y: 16, 'text-anchor': 'middle', class: 'donut-value' }, compactYen(total)));
+  const list = h(
+    'ul',
+    { class: 'donut-legend' },
+    parts.map((p, i) =>
+      h(
+        'li',
+        null,
+        h('span', { class: 'sw', style: { background: p.name === 'その他' && rest > 0 ? 'var(--other)' : `var(--series-${(i % 8) + 1})` } }),
+        h('span', { class: 'name' }, p.name),
+        h('span', { class: 'num' }, formatYen(p.value)),
+        h('span', { class: 'pct' }, `${((p.value / total) * 100).toFixed(1)}%`),
+      ),
+    ),
+  );
+  return h('figure', { class: 'figure donut-fig' }, wrap, list);
+}
+
+/** @param {number} R @param {number} r0 @param {number} a1 @param {number} a2 */
+function arc(R, r0, a1, a2) {
+  const gapA = 0.02; // 区切りの隙間
+  if (a2 - a1 > gapA * 2) {
+    a1 += gapA / 2;
+    a2 -= gapA / 2;
+  }
+  if (a2 - a1 >= Math.PI * 2 - 0.001) a2 = a1 + Math.PI * 2 - 0.001;
+  const large = a2 - a1 > Math.PI ? 1 : 0;
+  const p = (/** @type {number} */ r, /** @type {number} */ t) => `${(r * Math.cos(t)).toFixed(2)},${(r * Math.sin(t)).toFixed(2)}`;
+  return `M${p(R, a1)}A${R},${R} 0 ${large} 1 ${p(R, a2)}L${p(r0, a2)}A${r0},${r0} 0 ${large} 0 ${p(r0, a1)}Z`;
+}
+
+/**
+ * 横棒ランキング（HTML、値ラベル付き）。
+ * @param {{name: string, value: number, sub?: string, onClick?: () => void}[]} items
+ * @param {string} [color]
+ */
+export function hbars(items, color = 'var(--series-1)') {
+  const max = Math.max(...items.map((i) => i.value), 1);
+  return h(
+    'ol',
+    { class: 'hbars' },
+    items.map((i) =>
+      h(
+        'li',
+        { class: i.onClick ? 'clickable' : null, onclick: i.onClick ?? null, tabindex: i.onClick ? 0 : null },
+        h('div', { class: 'hbar-head' }, h('span', { class: 'name' }, i.name), h('span', { class: 'num' }, formatYen(i.value))),
+        h('div', { class: 'hbar-track' }, h('div', { class: 'hbar-fill', style: { width: `${(i.value / max) * 100}%`, background: color } })),
+        i.sub ? h('div', { class: 'hbar-sub' }, i.sub) : null,
+      ),
+    ),
+  );
+}
+
+/**
+ * 進捗バー（予算消化率）。状態色はアイコン＋ラベルと併用する。
+ * @param {number} rate
+ */
+export function meter(rate) {
+  const state = rate >= 1 ? 'critical' : rate >= 0.8 ? 'warning' : 'good';
+  const label = rate >= 1 ? '超過' : rate >= 0.8 ? '注意' : '順調';
+  const icon = rate >= 1 ? '!' : rate >= 0.8 ? '▲' : '✓';
+  return h(
+    'div',
+    { class: `meter ${state}` },
+    h('div', { class: 'meter-track' }, h('div', { class: 'meter-fill', style: { width: `${Math.min(100, rate * 100)}%` } })),
+    h('span', { class: 'meter-label' }, h('span', { class: 'meter-icon', 'aria-hidden': 'true' }, icon), `${label} ${(rate * 100).toFixed(0)}%`),
+  );
+}

@@ -1,0 +1,28 @@
+{
+  "name": "家計簿（マネフォ × PayPay）",
+  "short_name": "家計簿",
+  "description": "マネーフォワードの明細と PayPay の取引履歴を統合する家計簿。データは端末内にのみ保存します。",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "lang": "ja",
+  "background_color": "#f4f5f7",
+  "theme_color": "#1b64be",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ],
+  "share_target": {
+    "action": "./share-target",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "files": [
+        { "name": "files", "accept": ["text/csv", "application/json", "text/plain", ".csv", ".json"] }
+      ]
+    }
+  }
+}

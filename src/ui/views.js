@@ -1,0 +1,1012 @@
+// @ts-check
+/** 画面群。すべて ctx（状態と操作）を受け取って DOM を返す純粋な描画関数。 */
+import { h, dialog, download, toast } from './dom.js';
+import { barChart, donut, hbars, lineChart, meter } from './charts.js';
+import {
+  assetSeries, budgetUsage, compare, daily, detectFixedCosts, detectRecurring, expenseOf, filterTx, latestAccounts, monthly, paypayAnalysis, pointSummary,
+} from '../core/analytics.js';
+import { learnKeyFor } from '../core/categorize.js';
+import { withCategoryEdit } from '../core/ledger.js';
+import { toCsv } from '../core/csv.js';
+import { makeBackup } from '../core/backup.js';
+import { CONFIG } from '../config.js';
+import { addMonths, chainName, formatSignedYen, formatYen, monthOf, monthRange } from '../core/util.js';
+
+/**
+ * @typedef {import('../app.js').Ctx} Ctx
+ * @typedef {import('../core/ledger.js').Tx} Tx
+ */
+
+const KIND_LABEL = { expense: '支出', income: '収入', transfer: '振替', refund: '返金', point: 'ポイント' };
+const SOURCE_LABEL = { mf: 'マネフォ', paypay: 'PayPay' };
+
+/** @param {number} n 符号と色で収支を表す */
+function money(n, opt = { signed: true }) {
+  const cls = n > 0 ? 'pos' : n < 0 ? 'neg' : 'zero';
+  return h('span', { class: `money ${cls}` }, opt.signed ? formatSignedYen(n) : formatYen(n));
+}
+
+/** @param {number|null} r */
+function pct(r) {
+  if (r == null || !Number.isFinite(r)) return '—';
+  return `${r > 0 ? '+' : ''}${(r * 100).toFixed(1)}%`;
+}
+
+/** @param {string} ym */
+function monthLabel(ym) {
+  const [y, m] = ym.split('-');
+  return `${y}年${Number(m)}月`;
+}
+
+/** @param {string} label @param {Node|string} value @param {Node|string|null} [sub] */
+function tile(label, value, sub) {
+  return h('div', { class: 'tile' }, h('div', { class: 'tile-label' }, label), h('div', { class: 'tile-value' }, value), sub ? h('div', { class: 'tile-sub' }, sub) : null);
+}
+
+/** @param {string} title @param {...any} children */
+function card(title, ...children) {
+  return h('section', { class: 'card' }, title ? h('h2', null, title) : null, ...children);
+}
+
+/** @param {Ctx} ctx */
+function empty(ctx) {
+  return card(
+    'はじめに',
+    h('p', null, 'まだデータがありません。Drive「家計データ連携」フォルダからダウンロードしたマネーフォワードの JSON と PayPay の取引履歴 CSV を取り込んでください。'),
+    h('p', null, h('button', { class: 'primary', onclick: () => ctx.go('data') }, 'データを取り込む')),
+  );
+}
+
+/** 対象月：データの最新月。 @param {Ctx} ctx */
+function latestMonth(ctx) {
+  const t = ctx.state.ledger.transactions[0];
+  return t ? monthOf(t.date) : new Date().toISOString().slice(0, 7);
+}
+
+/** 月の選択。 @param {string} value @param {string[]} months @param {(m: string) => void} onChange */
+function monthPicker(value, months, onChange) {
+  const sel = /** @type {HTMLSelectElement} */ (
+    h('select', { 'aria-label': '対象月', onchange: () => onChange(sel.value) }, [...months].reverse().map((m) => h('option', { value: m, selected: m === value }, monthLabel(m))))
+  );
+  const idx = months.indexOf(value);
+  return h(
+    'div',
+    { class: 'month-picker' },
+    h('button', { 'aria-label': '前の月', disabled: idx <= 0, onclick: () => onChange(months[idx - 1]) }, '‹'),
+    sel,
+    h('button', { 'aria-label': '次の月', disabled: idx < 0 || idx >= months.length - 1, onclick: () => onChange(months[idx + 1]) }, '›'),
+  );
+}
+
+/** データのある月一覧。 @param {Ctx} ctx */
+function dataMonths(ctx) {
+  const txs = ctx.state.ledger.transactions;
+  if (!txs.length) return [];
+  return monthRange(monthOf(txs[txs.length - 1].date), monthOf(txs[0].date));
+}
+
+// ======================= ホーム =======================
+/** @param {Ctx} ctx */
+function dashboard(ctx) {
+  const L = ctx.state.ledger;
+  if (!ctx.state.files.length) return empty(ctx);
+  const series = assetSeries(L.balances);
+  const last = series[series.length - 1];
+  const months = monthly(L.transactions);
+  const m = latestMonth(ctx);
+  const cur = months.get(m);
+  const reviews = ctx.openReviews();
+  const accounts = latestAccounts(L.balances);
+  return h(
+    'div',
+    { class: 'stack' },
+    ctx.clientId()
+      ? h(
+          'div',
+          { class: 'toolbar' },
+          h('button', { onclick: () => ctx.syncDrive() }, 'Drive から更新'),
+          ctx.state.settings.driveSyncedAt ? h('span', { class: 'hint' }, `前回 ${new Date(ctx.state.settings.driveSyncedAt).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`) : null,
+        )
+      : null,
+    reviews.length
+      ? h('a', { class: 'notice', href: '#/review' }, h('span', { 'aria-hidden': 'true' }, '▲ '), `要確認が ${reviews.length} 件あります（チャージ・カード引き落としの対応付けなど）`)
+      : null,
+    last
+      ? card(
+          `資産（${last.date} 時点）`,
+          h('div', { class: 'tiles' }, tile('純資産', money(last.net, { signed: false })), tile('総資産', formatYen(last.assets)), tile('負債', formatYen(last.liabilities))),
+        )
+      : null,
+    cur
+      ? card(
+          `${monthLabel(m)}の収支`,
+          h('div', { class: 'tiles' }, tile('収入', money(cur.income)), tile('支出', money(-cur.expense)), tile('収支', money(cur.net))),
+          h('p', { class: 'more' }, h('a', { href: `#/analysis?month=${m}` }, '内訳を見る →')),
+        )
+      : null,
+    series.length
+      ? card(
+          '資産推移',
+          lineChart({
+            title: '純資産・総資産の推移',
+            labels: series.map((x) => x.date.slice(2).replace(/-/g, '/')),
+            series: [
+              { name: '総資産', color: 'var(--series-1)', values: series.map((x) => x.assets) },
+              { name: '純資産', color: 'var(--series-3)', values: series.map((x) => x.net) },
+            ],
+          }),
+          tableToggle(
+            ['日付', '総資産', '負債', '純資産'],
+            series.map((x) => [x.date, formatYen(x.assets), formatYen(x.liabilities), formatYen(x.net)]),
+          ),
+        )
+      : card('資産推移', h('p', null, '残高データ（mf-*-balances.json）を取り込むと表示されます。')),
+    accounts
+      ? card(
+          `口座別残高（${accounts.date}）`,
+          h(
+            'div',
+            { class: 'accounts' },
+            accounts.categories.map((c) =>
+              h(
+                'details',
+                { open: accounts.categories.length <= 4 },
+                h('summary', null, h('span', null, c.name), money(c.amount, { signed: false })),
+                h('ul', null, c.accounts.map((a) => h('li', null, h('span', null, a.name), money(a.amount, { signed: false })))),
+              ),
+            ),
+          ),
+        )
+      : null,
+  );
+}
+
+/** グラフの数値を表でも見られるようにする（アクセシビリティ）。 @param {string[]} head @param {(string|Node)[][]} rows */
+function tableToggle(head, rows) {
+  return h(
+    'details',
+    { class: 'table-toggle' },
+    h('summary', null, '表で見る'),
+    h('div', { class: 'table-scroll' }, h('table', null, h('thead', null, h('tr', null, head.map((x) => h('th', null, x)))), h('tbody', null, rows.map((r) => h('tr', null, r.map((c) => h('td', null, c))))))),
+  );
+}
+
+// ======================= 明細 =======================
+/** @param {Ctx} ctx */
+function transactions(ctx) {
+  const { params } = ctx.route();
+  const L = ctx.state.ledger;
+  if (!ctx.state.files.length) return empty(ctx);
+  const f = {
+    from: params.get('from') ?? '',
+    to: params.get('to') ?? '',
+    account: params.get('account') ?? '',
+    category: params.get('category') ?? '',
+    subcategory: params.get('subcategory') ?? '',
+    keyword: params.get('q') ?? '',
+    minAmount: params.get('min') ? Number(params.get('min')) : undefined,
+    maxAmount: params.get('max') ? Number(params.get('max')) : undefined,
+    kind: params.get('kind') ?? '',
+    source: params.get('source') ?? '',
+  };
+  const month = params.get('month');
+  if (month) {
+    f.from = `${month}-01`;
+    f.to = `${month}-31`;
+  }
+  const list = filterTx(L.transactions, f);
+  const limit = Number(params.get('limit') ?? 200);
+  const accounts = [...new Set(L.transactions.map((t) => t.account))].sort();
+  const cats = ctx.categoryOptions();
+
+  const apply = (/** @type {Record<string, string>} */ patch) => {
+    const cur = Object.fromEntries(params.entries());
+    delete cur.limit;
+    if ('from' in patch || 'to' in patch) delete cur.month;
+    ctx.go('tx', { ...cur, ...patch });
+  };
+  const input = (/** @type {string} */ key, /** @type {Record<string, any>} */ attrs) =>
+    h('input', { ...attrs, value: params.get(key) ?? (key === 'from' ? f.from : key === 'to' ? f.to : ''), onchange: (/** @type {Event} */ e) => apply({ [key]: /** @type {HTMLInputElement} */ (e.target).value }) });
+  const select = (/** @type {string} */ key, /** @type {string} */ label, /** @type {[string, string][]} */ opts) =>
+    h(
+      'select',
+      { 'aria-label': label, onchange: (/** @type {Event} */ e) => apply({ [key]: /** @type {HTMLSelectElement} */ (e.target).value, ...(key === 'category' ? { subcategory: '' } : {}) }) },
+      h('option', { value: '' }, `${label}：すべて`),
+      opts.map(([v, l]) => h('option', { value: v, selected: params.get(key) === v }, l)),
+    );
+
+  const totalIn = list.reduce((s, t) => s + (t.kind === 'income' ? t.amount : 0), 0);
+  const totalOut = list.reduce((s, t) => s + expenseOf(t), 0);
+  return h(
+    'div',
+    { class: 'stack' },
+    card(
+      '絞り込み',
+      h(
+        'div',
+        { class: 'filters' },
+        h('label', null, '開始', input('from', { type: 'date' })),
+        h('label', null, '終了', input('to', { type: 'date' })),
+        select('account', '口座', accounts.map((a) => /** @type {[string, string]} */ ([a, a]))),
+        select('category', 'カテゴリ', [...cats.keys(), '振替', 'ポイント'].map((c) => /** @type {[string, string]} */ ([c, c]))),
+        f.category && cats.get(f.category) ? select('subcategory', '中項目', [.../** @type {Set<string>} */ (cats.get(f.category))].map((c) => [c, c])) : null,
+        select('kind', '種別', [['cashflow', '収支のみ（振替・ポイント除く）'], ...Object.entries(KIND_LABEL)]),
+        select('source', '取得元', Object.entries(SOURCE_LABEL)),
+        h('label', null, 'キーワード', input('q', { type: 'search', placeholder: '店名・内容・メモ' })),
+        h('label', null, '金額（以上）', input('min', { type: 'number', min: 0, inputmode: 'numeric' })),
+        h('label', null, '金額（以下）', input('max', { type: 'number', min: 0, inputmode: 'numeric' })),
+      ),
+      h(
+        'div',
+        { class: 'filter-summary' },
+        h('span', null, `${list.length}件`),
+        h('span', null, '収入 ', money(totalIn)),
+        h('span', null, '支出 ', money(-totalOut)),
+        h('button', { onclick: () => ctx.go('tx') }, '条件をクリア'),
+        h('button', { onclick: () => exportCsv(list) }, 'CSV 書き出し'),
+      ),
+    ),
+    h('section', { class: 'card tx-card' }, h('ul', { class: 'tx-list' }, list.slice(0, limit).map((t) => txRow(ctx, t))), list.length > limit ? h('button', { class: 'more-btn', onclick: () => apply({ limit: String(limit + 300) }) }, `さらに表示（残り ${list.length - limit}件）`) : null),
+  );
+}
+
+/** @param {Ctx} ctx @param {Tx} t */
+function txRow(ctx, t) {
+  const muted = t.kind === 'transfer' || t.kind === 'point';
+  const pay = t.payment && (t.kind === 'expense' || t.kind === 'refund') ? paymentText(t.payment) : '';
+  return h(
+    'li',
+    { class: `tx ${muted ? 'muted' : ''}` },
+    h(
+      'button',
+      { class: 'tx-btn', onclick: () => editTx(ctx, t), 'aria-label': `${t.date} ${t.description} の詳細・カテゴリ編集` },
+      h('div', { class: 'tx-date' }, t.date.slice(5).replace('-', '/')),
+      h(
+        'div',
+        { class: 'tx-main' },
+        h('div', { class: 'tx-desc' }, t.description),
+        h(
+          'div',
+          { class: 'tx-meta' },
+          h('span', { class: `chip kind-${t.kind}` }, KIND_LABEL[t.kind]),
+          h('span', { class: 'chip' }, `${t.category}／${t.subcategory}`),
+          h('span', null, t.account),
+          pay ? h('span', null, pay) : null,
+        ),
+        t.note ? h('div', { class: 'tx-note' }, t.note) : null,
+        t.memo ? h('div', { class: 'tx-note' }, `メモ: ${t.memo}`) : null,
+      ),
+      h('div', { class: 'tx-amount' }, muted ? h('span', { class: 'money zero' }, formatSignedYen(t.amount)) : money(t.amount)),
+    ),
+  );
+}
+
+/** @param {{credit: number, point: number, balance: number, other: number}} p */
+function paymentText(p) {
+  const parts = [];
+  if (p.credit) parts.push(`クレジット ${formatYen(p.credit)}`);
+  if (p.balance) parts.push(`残高 ${formatYen(p.balance)}`);
+  if (p.point) parts.push(`ポイント ${formatYen(p.point)}`);
+  if (p.other) parts.push(`その他 ${formatYen(p.other)}`);
+  return parts.length > 1 || p.point ? parts.join(' + ') : parts[0] ?? '';
+}
+
+/** @param {Tx[]} list */
+function exportCsv(list) {
+  /** @type {(string|number)[][]} */
+  const rows = [['日付', '時刻', '内容', '金額', '種別', '大項目', '中項目', '口座', '取得元', '支払い内訳', 'メモ', '備考']];
+  for (const t of list) {
+    rows.push([t.date, t.time ?? '', t.description, t.amount, KIND_LABEL[t.kind], t.category, t.subcategory, t.account, SOURCE_LABEL[t.source], t.payment ? paymentText(t.payment) : '', t.memo ?? '', t.note ?? '']);
+  }
+  download(`kakeibo-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(rows), 'text/csv;charset=utf-8');
+  toast('CSV を書き出しました（家計データを含むため取り扱いに注意してください）');
+}
+
+/** 明細の詳細・カテゴリ編集。 @param {Ctx} ctx @param {Tx} t */
+function editTx(ctx, t) {
+  const cats = ctx.categoryOptions();
+  dialog(t.description, (close) => {
+    const catSel = /** @type {HTMLSelectElement} */ (h('select', { 'aria-label': '大項目' }, [...cats.keys()].map((c) => h('option', { value: c, selected: c === t.category }, c))));
+    const subSel = /** @type {HTMLSelectElement} */ (h('select', { 'aria-label': '中項目' }));
+    const fillSub = () => {
+      const subs = [...(cats.get(catSel.value) ?? [])];
+      subSel.replaceChildren(...subs.map((x) => h('option', { value: x, selected: x === t.subcategory }, x)));
+    };
+    catSel.addEventListener('change', fillSub);
+    fillSub();
+    const scopeAll = /** @type {HTMLInputElement} */ (h('input', { type: 'radio', name: 'scope', value: 'merchant', checked: true }));
+    const scopeRow = /** @type {HTMLInputElement} */ (h('input', { type: 'radio', name: 'scope', value: 'row' }));
+    const memo = /** @type {HTMLInputElement} */ (h('input', { type: 'text', value: t.memo ?? '', maxlength: 200 }));
+    const editable = t.kind !== 'transfer' && t.kind !== 'point';
+    const linked = t.linkedId ? ctx.state.ledger.byId.get(t.linkedId) : null;
+    return h(
+      'form',
+      {
+        onsubmit: async (/** @type {Event} */ e) => {
+          e.preventDefault();
+          let u = ctx.state.user;
+          if (editable && (catSel.value !== t.category || subSel.value !== t.subcategory || scopeRow.checked)) {
+            u = withCategoryEdit(u, t, { category: catSel.value, subcategory: subSel.value }, scopeRow.checked ? 'row' : 'merchant', learnKeyFor);
+          }
+          const memos = { ...u.memos };
+          if (memo.value.trim()) memos[t.id] = memo.value.trim();
+          else delete memos[t.id];
+          close();
+          await ctx.saveUser({ ...u, memos });
+        },
+      },
+      h(
+        'dl',
+        { class: 'detail' },
+        h('dt', null, '日時'), h('dd', null, `${t.date} ${t.time ?? ''}`),
+        h('dt', null, '金額'), h('dd', null, money(t.amount)),
+        h('dt', null, '種別'), h('dd', null, KIND_LABEL[t.kind], t.origType && t.source === 'paypay' ? `（${t.origType}）` : ''),
+        h('dt', null, '口座'), h('dd', null, t.account),
+        h('dt', null, '取得元'), h('dd', null, SOURCE_LABEL[t.source]),
+        t.payment ? [h('dt', null, '支払い'), h('dd', null, paymentText(t.payment) || '—')] : null,
+        t.note ? [h('dt', null, '備考'), h('dd', null, t.note)] : null,
+        linked ? [h('dt', null, '対応する明細'), h('dd', null, `${linked.date} ${linked.description} ${formatSignedYen(linked.amount)}`)] : null,
+      ),
+      editable
+        ? h(
+            'fieldset',
+            null,
+            h('legend', null, 'カテゴリ'),
+            h('div', { class: 'row2' }, catSel, subSel),
+            h('label', { class: 'radio' }, scopeAll, `同じ取引先（${chainName(t.merchant)}）のすべての明細に適用して学習`),
+            h('label', { class: 'radio' }, scopeRow, 'この明細だけ変更'),
+          )
+        : h('p', { class: 'hint' }, '振替・ポイント調整は収支に含めないため、カテゴリはありません。'),
+      h('label', null, 'メモ', memo),
+      h('div', { class: 'actions' }, h('button', { type: 'button', onclick: () => close() }, '閉じる'), h('button', { type: 'submit', class: 'primary' }, '保存')),
+    );
+  });
+}
+
+// ======================= 収支 =======================
+/** @param {Ctx} ctx */
+function analysis(ctx) {
+  if (!ctx.state.files.length) return empty(ctx);
+  const { params } = ctx.route();
+  const months = monthly(ctx.state.ledger.transactions);
+  const keys = dataMonths(ctx);
+  const m = params.get('month') && keys.includes(/** @type {string} */ (params.get('month'))) ? /** @type {string} */ (params.get('month')) : latestMonth(ctx);
+  const c = compare(months, m);
+  const recent = keys.slice(-13);
+  const cur = c.cur;
+  const cats = cur ? [...cur.byCategory.entries()].map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value) : [];
+  const subs = cur ? [...cur.bySub.entries()].map(([k, value]) => ({ name: k.replace('/', '／'), value, key: k })).sort((a, b) => b.value - a.value) : [];
+  return h(
+    'div',
+    { class: 'stack' },
+    h('div', { class: 'toolbar' }, monthPicker(m, keys, (x) => ctx.go('analysis', { month: x }))),
+    card(
+      `${monthLabel(m)}`,
+      h(
+        'div',
+        { class: 'tiles' },
+        tile('収入', money(cur?.income ?? 0), `前月比 ${pct(c.incomeMoM)} ／ 前年同月比 ${pct(c.incomeYoY)}`),
+        tile('支出', money(-(cur?.expense ?? 0)), `前月比 ${pct(c.expenseMoM)} ／ 前年同月比 ${pct(c.expenseYoY)}`),
+        tile('収支', money(cur?.net ?? 0), c.prev ? `前月 ${formatSignedYen(c.prev.net)}` : null),
+      ),
+    ),
+    card(
+      '月別の収入・支出',
+      barChart({
+        title: '月別の収入と支出',
+        labels: recent.map((x) => `${Number(x.slice(5))}月`),
+        series: [
+          { name: '収入', color: 'var(--series-1)', values: recent.map((x) => months.get(x)?.income ?? 0) },
+          { name: '支出', color: 'var(--series-2)', values: recent.map((x) => months.get(x)?.expense ?? 0) },
+        ],
+        onSelect: (i) => ctx.go('analysis', { month: recent[i] }),
+      }),
+      tableToggle(
+        ['月', '収入', '支出', '収支'],
+        recent.map((x) => [monthLabel(x), formatYen(months.get(x)?.income ?? 0), formatYen(months.get(x)?.expense ?? 0), formatSignedYen(months.get(x)?.net ?? 0)]),
+      ),
+    ),
+    card(
+      'カテゴリ別の支出',
+      cats.length ? donut({ title: `${monthLabel(m)}のカテゴリ別支出`, items: cats, onSelect: (name) => ctx.go('tx', { month: m, category: name, kind: 'cashflow' }) }) : h('p', null, 'この月の支出はありません。'),
+    ),
+    card(
+      '中項目別の支出',
+      hbars(
+        subs.slice(0, 20).map((x) => {
+          const [cat, sub] = x.key.split('/');
+          return { name: x.name, value: x.value, onClick: () => ctx.go('tx', { month: m, category: cat, subcategory: sub, kind: 'cashflow' }) };
+        }),
+        'var(--series-2)',
+      ),
+    ),
+    cur && cur.incomeByCategory.size
+      ? card(
+          '収入の内訳',
+          hbars(
+            [...cur.incomeByCategory.entries()].sort((a, b) => b[1] - a[1]).map(([name, value]) => ({ name, value })),
+            'var(--series-1)',
+          ),
+        )
+      : null,
+  );
+}
+
+// ======================= カレンダー =======================
+/** @param {Ctx} ctx */
+function calendar(ctx) {
+  if (!ctx.state.files.length) return empty(ctx);
+  const { params } = ctx.route();
+  const keys = dataMonths(ctx);
+  const m = params.get('month') && keys.includes(/** @type {string} */ (params.get('month'))) ? /** @type {string} */ (params.get('month')) : latestMonth(ctx);
+  const d = daily(ctx.state.ledger.transactions, m);
+  const [y, mo] = m.split('-').map(Number);
+  const first = new Date(Date.UTC(y, mo - 1, 1)).getUTCDay();
+  const days = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  const cells = [];
+  for (let i = 0; i < first; i++) cells.push(h('div', { class: 'cal-cell blank', 'aria-hidden': 'true' }));
+  for (let day = 1; day <= days; day++) {
+    const date = `${m}-${String(day).padStart(2, '0')}`;
+    const v = d.get(date);
+    const wd = (first + day - 1) % 7;
+    cells.push(
+      h(
+        'button',
+        { class: `cal-cell ${wd === 0 ? 'sun' : wd === 6 ? 'sat' : ''} ${v ? 'has' : ''}`, onclick: () => ctx.go('tx', { from: date, to: date }), 'aria-label': `${mo}月${day}日 ${v ? `収入${v.income}円 支出${v.expense}円` : '取引なし'}` },
+        h('span', { class: 'cal-day' }, String(day)),
+        v?.income ? h('span', { class: 'money pos small' }, `+${v.income.toLocaleString('ja-JP')}`) : null,
+        v?.expense ? h('span', { class: 'money neg small' }, `-${v.expense.toLocaleString('ja-JP')}`) : null,
+      ),
+    );
+  }
+  const sum = [...d.values()].reduce((a, b) => ({ income: a.income + b.income, expense: a.expense + b.expense }), { income: 0, expense: 0 });
+  return h(
+    'div',
+    { class: 'stack' },
+    h('div', { class: 'toolbar' }, monthPicker(m, keys, (x) => ctx.go('calendar', { month: x }))),
+    card(
+      `${monthLabel(m)}`,
+      h('div', { class: 'filter-summary' }, h('span', null, '収入 ', money(sum.income)), h('span', null, '支出 ', money(-sum.expense)), h('span', null, '収支 ', money(sum.income - sum.expense))),
+      h('div', { class: 'cal-head' }, ['日', '月', '火', '水', '木', '金', '土'].map((w) => h('div', null, w))),
+      h('div', { class: 'cal-grid' }, cells),
+    ),
+  );
+}
+
+// ======================= PayPay =======================
+/** @param {Ctx} ctx */
+function paypay(ctx) {
+  const L = ctx.state.ledger;
+  const ppMonths = [...L.coverage.paypayMonths].sort();
+  if (!ppMonths.length) return card('PayPay', h('p', null, 'PayPay の取引履歴 CSV（paypay-*.csv）を取り込むと、店別・支払い方法別の分析が表示されます。'), h('button', { class: 'primary', onclick: () => ctx.go('data') }, '取り込む'));
+  const { params } = ctx.route();
+  const m = params.get('month') ?? 'all';
+  const range = m === 'all' ? {} : { from: `${m}-01`, to: `${m}-31` };
+  const a = paypayAnalysis(L.transactions, range);
+  const all = paypayAnalysis(L.transactions);
+  const pts = pointSummary(L.transactions);
+  const sel = /** @type {HTMLSelectElement} */ (
+    h(
+      'select',
+      { 'aria-label': '期間', onchange: () => ctx.go('paypay', { month: sel.value === 'all' ? '' : sel.value }) },
+      h('option', { value: 'all', selected: m === 'all' }, 'すべての期間'),
+      [...ppMonths].reverse().map((x) => h('option', { value: x, selected: x === m }, monthLabel(x))),
+    )
+  );
+  const trendMonths = [...all.months.keys()];
+  const ptMonths = [...pts.keys()].filter((x) => (m === 'all' ? true : x === m));
+  const pt = ptMonths.reduce((s, x) => {
+    const v = /** @type {{earned: number, used: number, expired: number, cancelled: number}} */ (pts.get(x));
+    return { earned: s.earned + v.earned, used: s.used + v.used, expired: s.expired + v.expired, cancelled: s.cancelled + v.cancelled };
+  }, { earned: 0, used: 0, expired: 0, cancelled: 0 });
+  return h(
+    'div',
+    { class: 'stack' },
+    h('div', { class: 'toolbar' }, sel),
+    card(
+      'PayPay 支払い',
+      h(
+        'div',
+        { class: 'tiles' },
+        tile('支払い合計', formatYen(a.total), `${a.payments.length}件`),
+        tile('クレジット', formatYen(a.methods.credit)),
+        tile('残高', formatYen(a.methods.balance)),
+        tile('ポイント', formatYen(a.methods.point)),
+      ),
+      h('p', { class: 'hint' }, '送金は含みません。請求書払いは含みます。'),
+    ),
+    card(
+      '店別ランキング',
+      hbars(
+        a.stores.slice(0, 30).map((x) => ({ name: x.name, value: x.total, sub: `${x.count}回・${x.category}`, onClick: () => ctx.go('tx', { source: 'paypay', q: x.name, ...(m !== 'all' ? { month: m } : {}) }) })),
+        'var(--series-3)',
+      ),
+    ),
+    card(
+      '月別の PayPay 利用額（支払い方法別）',
+      barChart({
+        title: '月別の PayPay 利用額',
+        labels: trendMonths.map((x) => `${x.slice(2, 4)}/${x.slice(5)}`),
+        series: [
+          { name: 'クレジット', color: 'var(--series-1)', values: trendMonths.map((x) => all.months.get(x)?.credit ?? 0) },
+          { name: '残高', color: 'var(--series-2)', values: trendMonths.map((x) => all.months.get(x)?.balance ?? 0) },
+          { name: 'ポイント', color: 'var(--series-3)', values: trendMonths.map((x) => all.months.get(x)?.point ?? 0) },
+        ],
+        onSelect: (i) => ctx.go('paypay', { month: trendMonths[i] }),
+      }),
+      tableToggle(
+        ['月', '合計', 'クレジット', '残高', 'ポイント', '件数'],
+        trendMonths.map((x) => {
+          const v = /** @type {any} */ (all.months.get(x));
+          return [monthLabel(x), formatYen(v.total), formatYen(v.credit), formatYen(v.balance), formatYen(v.point), String(v.count)];
+        }),
+      ),
+    ),
+    card(
+      'ポイント（収支には含めません）',
+      h('div', { class: 'tiles' }, tile('獲得', formatYen(pt.earned)), tile('利用（支払いに充当）', formatYen(pt.used)), tile('失効', formatYen(pt.expired)), tile('取消', formatYen(pt.cancelled))),
+    ),
+    card(
+      'PayPayカード引き落としの照合',
+      h('p', { class: 'hint' }, '引き落とし額と、利用月（前月）の PayPay CSV のクレジット分（支払い＋チャージ−返金）を比べます。CSV に含まれないカード利用や返金・ポイント充当があるため、差額は異常ではありません。'),
+      h(
+        'div',
+        { class: 'table-scroll' },
+        h(
+          'table',
+          null,
+          h('thead', null, h('tr', null, ['引き落とし日', '利用月', '引き落とし額', 'CSV クレジット分', '差額'].map((x) => h('th', null, x)))),
+          h(
+            'tbody',
+            null,
+            L.cardRecon.map((r) =>
+              h('tr', null, h('td', null, r.debitDate), h('td', null, r.usageMonth.replace('-', '/')), h('td', { class: 'num' }, formatYen(r.debitAmount)), h('td', { class: 'num' }, r.covered ? formatYen(r.expected) : '未取込（利用月に計上）'), h('td', { class: 'num' }, r.covered ? formatSignedYen(r.diff) : '—')),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+// ======================= 予算 =======================
+/** @param {Ctx} ctx */
+function budget(ctx) {
+  if (!ctx.state.files.length) return empty(ctx);
+  const { params } = ctx.route();
+  const keys = dataMonths(ctx);
+  const m = params.get('month') && keys.includes(/** @type {string} */ (params.get('month'))) ? /** @type {string} */ (params.get('month')) : latestMonth(ctx);
+  const months = monthly(ctx.state.ledger.transactions);
+  const usage = budgetUsage(months, m, ctx.state.budgets);
+  const cats = [...ctx.categoryOptions().keys()].filter((c) => c !== '収入' && c !== '未分類');
+  // 過去3か月平均（予算の目安）
+  const avg = (/** @type {string} */ c) => {
+    const ms = [1, 2, 3].map((i) => months.get(addMonths(m, -i))?.byCategory.get(c) ?? 0);
+    return Math.round(ms.reduce((a, b) => a + b, 0) / 3);
+  };
+  const inputs = cats.map((c) => {
+    const el = /** @type {HTMLInputElement} */ (h('input', { type: 'number', min: 0, step: 1000, inputmode: 'numeric', value: ctx.state.budgets[c] ? String(ctx.state.budgets[c]) : '', placeholder: `目安 ${avg(c).toLocaleString('ja-JP')}`, 'aria-label': `${c}の月予算` }));
+    return { c, el };
+  });
+  const total = usage.reduce((s, u) => ({ budget: s.budget + u.budget, spent: s.spent + u.spent }), { budget: 0, spent: 0 });
+  return h(
+    'div',
+    { class: 'stack' },
+    h('div', { class: 'toolbar' }, monthPicker(m, keys, (x) => ctx.go('budget', { month: x }))),
+    usage.length
+      ? card(
+          `${monthLabel(m)}の予算消化`,
+          h('div', { class: 'budget-total' }, h('span', null, `合計 ${formatYen(total.spent)} ／ ${formatYen(total.budget)}`), meter(total.budget ? total.spent / total.budget : 0)),
+          h(
+            'ul',
+            { class: 'budget-list' },
+            usage.map((u) =>
+              h(
+                'li',
+                null,
+                h('div', { class: 'hbar-head' }, h('a', { href: `#/tx?month=${m}&category=${encodeURIComponent(u.category)}&kind=cashflow` }, u.category), h('span', { class: 'num' }, `${formatYen(u.spent)} ／ ${formatYen(u.budget)}`)),
+                meter(u.rate),
+                h('div', { class: 'hbar-sub' }, u.remaining >= 0 ? `残り ${formatYen(u.remaining)}` : `${formatYen(-u.remaining)} 超過`),
+              ),
+            ),
+          ),
+        )
+      : null,
+    card(
+      'カテゴリ別の月予算',
+      h(
+        'form',
+        {
+          class: 'budget-form',
+          onsubmit: async (/** @type {Event} */ e) => {
+            e.preventDefault();
+            /** @type {Record<string, number>} */
+            const b = {};
+            for (const { c, el } of inputs) if (Number(el.value) > 0) b[c] = Math.round(Number(el.value));
+            await ctx.saveBudgets(b);
+            toast('予算を保存しました');
+          },
+        },
+        inputs.map(({ c, el }) => h('label', null, c, el)),
+        h('div', { class: 'actions' }, h('button', { type: 'submit', class: 'primary' }, '保存')),
+      ),
+    ),
+  );
+}
+
+// ======================= 固定費 =======================
+/** @param {Ctx} ctx */
+function fixed(ctx) {
+  if (!ctx.state.files.length) return empty(ctx);
+  const list = detectFixedCosts(ctx.state.ledger.transactions);
+  const total = list.reduce((s, x) => s + x.monthlyAmount, 0);
+  const rec = detectRecurring(ctx.state.ledger.transactions);
+  const recTotal = rec.reduce((s, x) => s + x.monthlyAmount, 0);
+  return h(
+    'div',
+    { class: 'stack' },
+    card(
+      '固定費（自動検出）',
+      h('p', { class: 'hint' }, '直近12か月で、同じ取引先・同じ口座からほぼ同額（中央値±15%）の支出が3か月以上（期間の6割以上）あるものを固定費とみなしています。'),
+      h('div', { class: 'tiles' }, tile('月あたり', formatYen(total)), tile('年あたり', formatYen(total * 12)), tile('件数', `${list.length}件`)),
+    ),
+    card(
+      '',
+      h(
+        'div',
+        { class: 'table-scroll' },
+        h(
+          'table',
+          null,
+          h('thead', null, h('tr', null, ['取引先', 'カテゴリ', '口座', '月額', '検出月数', '支払日', '最終'].map((x) => h('th', null, x)))),
+          h(
+            'tbody',
+            null,
+            list.map((x) =>
+              h(
+                'tr',
+                null,
+                h('td', null, h('a', { href: `#/tx?q=${encodeURIComponent(chainName(x.merchant).slice(0, 12))}` }, x.merchant)),
+                h('td', null, `${x.category}／${x.subcategory}`),
+                h('td', null, x.account),
+                h('td', { class: 'num' }, formatYen(x.monthlyAmount)),
+                h('td', { class: 'num' }, `${x.months}か月`),
+                h('td', { class: 'num' }, `${x.typicalDay}日頃`),
+                h('td', null, x.lastDate),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+    card(
+      `定期支出（金額が変わるもの・${rec.length}件）`,
+      h('p', { class: 'hint' }, '金額は回ごとに変わるものの、毎月または隔月の同じ日ごろ（±4日）に同じ取引先・同じ口座から出ていく支出です（カードの口座振替・公共料金など）。PayPay の店舗払いは含みません。'),
+      h('div', { class: 'tiles' }, tile('月あたり（平均）', formatYen(recTotal)), tile('年あたり', formatYen(recTotal * 12))),
+      h(
+        'div',
+        { class: 'table-scroll' },
+        h(
+          'table',
+          null,
+          h('thead', null, h('tr', null, ['取引先', 'カテゴリ', '口座', '周期', '1回の平均', '最小〜最大', '検出回数', '支払日', '最終'].map((x) => h('th', null, x)))),
+          h(
+            'tbody',
+            null,
+            rec.map((x) =>
+              h(
+                'tr',
+                null,
+                h('td', null, h('a', { href: `#/tx?q=${encodeURIComponent(chainName(x.merchant).slice(0, 12))}` }, x.merchant)),
+                h('td', null, `${x.category}／${x.subcategory}`),
+                h('td', null, x.account),
+                h('td', null, x.cadence === 2 ? '隔月' : '毎月'),
+                h('td', { class: 'num' }, formatYen(x.averageAmount)),
+                h('td', { class: 'num' }, `${formatYen(x.minAmount)}〜${formatYen(x.maxAmount)}`),
+                h('td', { class: 'num' }, `${x.months}回`),
+                h('td', { class: 'num' }, `${x.typicalDay}日頃`),
+                h('td', null, `${x.lastDate}（${formatYen(x.lastAmount)}）`),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+// ======================= 要確認 =======================
+const REVIEW_TITLE = {
+  'rtk-unmatched': 'PayPay チャージと対応付けできない「RTK ペイペイ」',
+  'charge-unmatched': '銀行側の明細がない PayPay チャージ',
+  'refund-unlinked': '元の支払いが見つからない返金',
+  'unknown-content': '未対応の取引内容',
+};
+
+/** @param {Ctx} ctx */
+function review(ctx) {
+  const L = ctx.state.ledger;
+  const { params } = ctx.route();
+  const showAll = params.get('all') === '1';
+  const open = ctx.openReviews();
+  // PayPay CSV 未取り込みの月の RTK は件数が多いので既定では隠す
+  const shown = open.filter((r) => showAll || r.type !== 'rtk-unmatched' || r.covered);
+  const hiddenCount = open.length - shown.length;
+  /** @type {Map<string, typeof open>} */
+  const groups = new Map();
+  for (const r of shown) groups.set(r.type, [...(groups.get(r.type) ?? []), r]);
+  const dismiss = (/** @type {import('../core/ledger.js').ReviewItem} */ r) => ctx.saveUser({ ...ctx.state.user, dismissed: { ...(ctx.state.user.dismissed ?? {}), [`${r.type}:${r.txId}`]: true } });
+  const setKind = (/** @type {string} */ id, /** @type {'transfer'|'expense'} */ k) => ctx.saveUser({ ...ctx.state.user, kindOverrides: { ...ctx.state.user.kindOverrides, [id]: k } });
+
+  return h(
+    'div',
+    { class: 'stack' },
+    card(
+      '要確認',
+      h('p', { class: 'hint' }, '自動で対応付けできなかった明細です。対応付けるまでは支出として計上したままにしています（勝手に振替にはしません）。'),
+      open.length === 0 ? h('p', null, '要確認の明細はありません。') : null,
+      hiddenCount > 0
+        ? h('p', null, `PayPay CSV が未取り込みの月の RTK ペイペイ ${hiddenCount}件を非表示にしています。`, h('a', { href: '#/review?all=1' }, 'すべて表示'))
+        : showAll
+          ? h('p', null, h('a', { href: '#/review' }, 'CSV 取り込み済みの月だけ表示'))
+          : null,
+    ),
+    [...groups.entries()].map(([type, items]) =>
+      card(
+        `${REVIEW_TITLE[/** @type {keyof typeof REVIEW_TITLE} */ (type)]}（${items.length}件）`,
+        h(
+          'ul',
+          { class: 'review-list' },
+          items.map((r) => {
+            const t = /** @type {Tx} */ (L.byId.get(r.txId));
+            if (!t) return null;
+            /** @type {Node[]} */
+            const actions = [];
+            if (type === 'rtk-unmatched') {
+              actions.push(h('button', { onclick: () => linkCharge(ctx, t) }, 'チャージと対応付け'));
+              actions.push(h('button', { onclick: () => editTx(ctx, t) }, 'カテゴリを付ける'));
+              actions.push(h('button', { onclick: () => setKind(t.id, 'transfer') }, '振替として扱う'));
+              actions.push(h('button', { onclick: () => setKind(t.id, 'expense') }, '支出のまま確定'));
+            } else if (type === 'charge-unmatched') {
+              actions.push(h('button', { onclick: () => dismiss(r) }, '確認済みにする'));
+            } else {
+              actions.push(h('button', { onclick: () => editTx(ctx, t) }, 'カテゴリを確認'));
+              actions.push(h('button', { onclick: () => dismiss(r) }, '確認済みにする'));
+            }
+            return h(
+              'li',
+              null,
+              h('div', { class: 'review-head' }, h('span', null, `${t.date} ${t.description}`), money(t.amount)),
+              h('div', { class: 'hint' }, r.message),
+              t.kind === 'expense' ? h('div', { class: 'hint' }, `現在：支出（${t.category}／${t.subcategory}）`) : null,
+              h('div', { class: 'actions left' }, actions),
+            );
+          }),
+        ),
+      ),
+    ),
+  );
+}
+
+/** RTK 行を PayPay チャージに手動で対応付ける。 @param {Ctx} ctx @param {Tx} m */
+function linkCharge(ctx, m) {
+  const L = ctx.state.ledger;
+  const usedPp = new Set(L.transactions.filter((t) => t.source === 'mf' && t.kind === 'transfer' && t.linkedId).map((t) => t.linkedId));
+  const cands = L.transactions
+    .filter((t) => t.source === 'paypay' && t.origType === 'チャージ' && !usedPp.has(t.id))
+    .map((t) => ({ t, d: Math.abs(Date.parse(t.date) - Date.parse(m.date)) / 86400000, same: t.amount === -m.amount }))
+    .filter((x) => x.d <= 31)
+    .sort((a, b) => Number(b.same) - Number(a.same) || a.d - b.d)
+    .slice(0, 30);
+  dialog(`${m.date} ${m.description} ${formatYen(-m.amount)}`, (close) =>
+    h(
+      'div',
+      null,
+      cands.length ? h('p', null, '対応する PayPay チャージを選んでください（前後31日以内、未対応のもの）。') : h('p', null, '前後31日以内に未対応の PayPay チャージがありません。'),
+      h(
+        'ul',
+        { class: 'pick-list' },
+        cands.map(({ t, same }) =>
+          h(
+            'li',
+            null,
+            h(
+              'button',
+              {
+                onclick: async () => {
+                  close();
+                  await ctx.saveUser({ ...ctx.state.user, links: [...ctx.state.user.links.filter((l) => l.mfId !== m.id), { mfId: m.id, ppId: t.id }] });
+                },
+              },
+              `${t.date} ${t.time ?? ''} ${t.description} ${formatYen(t.amount)}${same ? '（同額）' : ''}`,
+            ),
+          ),
+        ),
+      ),
+      h('div', { class: 'actions' }, h('button', { onclick: () => close() }, '閉じる')),
+    ),
+  );
+}
+
+// ======================= データ（取り込み・バックアップ） =======================
+/** @param {Ctx} ctx */
+function data(ctx) {
+  const L = ctx.state.ledger;
+  const picker = /** @type {HTMLInputElement} */ (
+    h('input', {
+      type: 'file',
+      multiple: true,
+      accept: '.json,.csv,application/json,text/csv',
+      class: 'visually-hidden',
+      id: 'file-input',
+      onchange: async () => {
+        const files = [...(picker.files ?? [])];
+        picker.value = '';
+        await ctx.importTexts(await Promise.all(files.map(async (f) => ({ name: f.name, text: await f.text() }))));
+      },
+    })
+  );
+  const pw = /** @type {HTMLInputElement} */ (h('input', { type: 'password', autocomplete: 'new-password', placeholder: '空欄なら暗号化しない' }));
+  const kindLabel = { 'mf-transactions': 'マネフォ明細', 'mf-balances': 'マネフォ残高', 'mf-summaries': 'マネフォ月別集計', 'mf-holdings': 'マネフォ保有資産', 'paypay-csv': 'PayPay 取引履歴', error: '読み込みエラー' };
+  const userEdits = Object.keys(ctx.state.user.dict).length + Object.keys(ctx.state.user.overrides).length + ctx.state.user.links.length + Object.keys(ctx.state.user.kindOverrides).length;
+  return h(
+    'div',
+    { class: 'stack' },
+    card(
+      '取り込み',
+      h('p', null, 'マネーフォワードの JSON（mf-*.json）と PayPay の取引履歴 CSV（paypay-*.csv）を選んでください。まとめて選択でき、同じファイルを何度取り込んでも重複しません。'),
+      h('label', { class: 'dropzone', for: 'file-input', tabindex: 0, onkeydown: (/** @type {KeyboardEvent} */ e) => (e.key === 'Enter' || e.key === ' ') && picker.click() }, h('strong', null, 'ファイルを選択'), h('span', null, 'またはここにドラッグ＆ドロップ'), picker),
+      h('p', { class: 'hint' }, 'データはこの端末のブラウザ内（IndexedDB）にのみ保存され、外部には送信されません。Android ではファイルアプリや PayPay の「共有」からこのアプリを選んで取り込むこともできます（ホーム画面に追加した場合）。'),
+    ),
+    driveCard(ctx),
+    card(
+      `取り込み済みファイル（${ctx.state.files.length}）`,
+      h(
+        'div',
+        { class: 'table-scroll' },
+        h(
+          'table',
+          null,
+          h('thead', null, h('tr', null, ['ファイル名', '種類', '件数', '取り込み日時', ''].map((x) => h('th', null, x)))),
+          h(
+            'tbody',
+            null,
+            [...L.files]
+              .sort((a, b) => b.file.seq - a.file.seq)
+              .map((f) =>
+                h(
+                  'tr',
+                  null,
+                  h('td', null, f.file.name),
+                  h('td', null, kindLabel[/** @type {keyof typeof kindLabel} */ (f.kind)] ?? f.kind, f.error ? h('div', { class: 'error' }, f.error) : null),
+                  h('td', { class: 'num' }, String(f.count)),
+                  h('td', null, new Date(f.file.importedAt).toLocaleString('ja-JP')),
+                  h(
+                    'td',
+                    null,
+                    h(
+                      'button',
+                      {
+                        class: 'small',
+                        onclick: async () => {
+                          if (await ctx.confirmDialog('ファイルの削除', `「${f.file.name}」をこの端末から削除します。明細は他のファイルにも含まれていれば残ります。`, '削除')) await ctx.removeFile(f.file.id);
+                        },
+                      },
+                      '削除',
+                    ),
+                  ),
+                ),
+              ),
+          ),
+        ),
+      ),
+      h(
+        'p',
+        { class: 'hint' },
+        `明細 ${L.transactions.length}件`,
+        L.coverage.mf ? `／マネフォ ${L.coverage.mf.from}〜${L.coverage.mf.to}` : '',
+        L.coverage.paypayMonths.size ? `／PayPay ${[...L.coverage.paypayMonths].sort()[0]}〜${[...L.coverage.paypayMonths].sort().at(-1)}（${L.coverage.paypayMonths.size}か月）` : '',
+      ),
+    ),
+    L.log.length ? card('取り込みログ', h('ul', { class: 'log' }, L.log.map((l) => h('li', null, l.message)))) : null,
+    card(
+      'バックアップ',
+      h('p', { class: 'warn' }, h('span', { 'aria-hidden': 'true' }, '▲ '), 'バックアップファイルには家計データ（明細・残高）がすべて含まれます。保存先と共有に注意してください。パスワードを設定すると暗号化（AES-256-GCM）して書き出します。'),
+      h('label', null, 'パスワード（任意）', pw),
+      h(
+        'div',
+        { class: 'actions left' },
+        h(
+          'button',
+          {
+            class: 'primary',
+            onclick: async () => {
+              const text = await makeBackup(
+                { files: ctx.state.files, kv: { user: ctx.state.user, budgets: ctx.state.budgets, settings: ctx.state.settings } },
+                pw.value || undefined,
+              );
+              download(`kakeibo-backup-${new Date().toISOString().slice(0, 10)}${pw.value ? '-encrypted' : ''}.json`, text, 'application/json');
+              pw.value = '';
+              toast('バックアップを書き出しました');
+            },
+          },
+          'バックアップを書き出す',
+        ),
+      ),
+      h('p', { class: 'hint' }, `復元はバックアップファイルを「取り込み」で選ぶだけです。手動の修正（カテゴリ辞書・対応付けなど ${userEdits}件）と予算も含まれます。`),
+    ),
+    card(
+      'すべてのデータを削除',
+      h('p', null, 'この端末に保存した取り込みファイル・修正・予算をすべて削除します。'),
+      h(
+        'button',
+        {
+          class: 'danger',
+          onclick: async () => {
+            if (await ctx.confirmDialog('すべて削除', 'この端末の家計データをすべて削除します。元に戻せません。', 'すべて削除')) {
+              await ctx.clearEverything();
+              toast('すべてのデータを削除しました');
+            }
+          },
+        },
+        'すべて削除',
+      ),
+    ),
+  );
+}
+
+/** Google Drive からの取り込み設定と実行。 @param {Ctx} ctx */
+function driveCard(ctx) {
+  const st = ctx.state.settings;
+  const fromCode = !!CONFIG.googleClientId;
+  const idInput = /** @type {HTMLInputElement} */ (h('input', { type: 'text', value: st.googleClientId ?? '', placeholder: '〜.apps.googleusercontent.com', autocomplete: 'off', spellcheck: false }));
+  const folderInput = /** @type {HTMLInputElement} */ (h('input', { type: 'text', value: st.driveFolderId ?? '', placeholder: `空欄ならフォルダ名「${CONFIG.driveFolderName}」で探す`, autocomplete: 'off', spellcheck: false }));
+  const seen = Object.keys(st.driveSeen ?? {}).length;
+  return card(
+    'Google Drive から取り込み',
+    h('p', null, `Drive のフォルダ「${CONFIG.driveFolderName}」にある mf-*.json と paypay-*.csv のうち、新しく追加・更新されたものだけを取り込みます。`),
+    h(
+      'div',
+      { class: 'actions left' },
+      h('button', { class: 'primary', disabled: !ctx.clientId(), onclick: () => ctx.syncDrive() }, 'Drive から取り込む'),
+      ctx.driveSignedIn() ? h('button', { onclick: () => ctx.signOutDrive() }, 'ログアウト（許可を取り消す）') : null,
+    ),
+    h('p', { class: 'hint' }, st.driveSyncedAt ? `前回: ${new Date(st.driveSyncedAt).toLocaleString('ja-JP')}（取り込み済み ${seen}ファイル）` : 'まだ Drive から取り込んでいません。'),
+    h('p', { class: 'hint' }, 'Google へのログインは読み取り専用（drive.readonly）で、許可はこの画面を開いている間だけ有効です（保存しません）。Drive から読み込んだ内容は、手動取り込みと同じくこの端末内にだけ保存されます。'),
+    h(
+      'details',
+      { open: !ctx.clientId() },
+      h('summary', null, '設定'),
+      h(
+        'form',
+        {
+          class: 'settings-form',
+          onsubmit: async (/** @type {Event} */ e) => {
+            e.preventDefault();
+            const id = idInput.value.trim();
+            if (id && !/^[\w-]+\.apps\.googleusercontent\.com$/.test(id)) {
+              toast('クライアント ID の形式が正しくありません（〜.apps.googleusercontent.com）', 'error');
+              return;
+            }
+            const folder = folderInput.value.trim();
+            if (folder && !/^[\w-]{10,}$/.test(folder)) {
+              toast('フォルダ ID の形式が正しくありません', 'error');
+              return;
+            }
+            const changedFolder = (st.driveFolderId ?? '') !== folder;
+            await ctx.saveSettings({ ...st, googleClientId: id || undefined, driveFolderId: folder || undefined, ...(changedFolder ? { driveSeen: {} } : {}) });
+            toast('設定を保存しました');
+          },
+        },
+        fromCode
+          ? h('p', { class: 'hint' }, 'OAuth クライアント ID はアプリに設定済みです。')
+          : h('label', null, 'OAuth クライアント ID（Google Cloud で作成したウェブアプリ用）', idInput),
+        h('label', null, 'フォルダ ID（任意）', folderInput),
+        h('div', { class: 'actions left' }, h('button', { type: 'submit' }, '保存')),
+      ),
+    ),
+  );
+}
+
+/** @type {Record<string, (ctx: Ctx) => Node>} */
+export const views = { '': dashboard, tx: transactions, analysis, calendar, paypay, budget, fixed, review, data };
