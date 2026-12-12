@@ -510,6 +510,11 @@ function applyCategory(t, u) {
     Object.assign(t, { category: '収入', subcategory: '一時所得', categorySource: 'rule' });
     return;
   }
+  // PayPay で個人に送ったお金（割り勘・立替など）。相手ごとに直すと次から自動で分類される
+  if (t.kind === 'expense' && t.origType === '送った金額') {
+    Object.assign(t, { category: 'その他', subcategory: '個人への送金', categorySource: 'rule' });
+    return;
+  }
   const r = t.kind === 'expense' || t.kind === 'refund' ? ruleCategory(t.merchant) : null;
   if (r) {
     Object.assign(t, r, { categorySource: 'rule' });

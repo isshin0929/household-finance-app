@@ -341,3 +341,13 @@ test('ruleCategory: チェーン名・店名の言葉で分類し、紛らわし
   assert.equal(cat('カルビープラス'), null);
   assert.equal(cat('B.LEAGUEチケット'), '趣味・娯楽/その他趣味・娯楽');
 });
+
+test('PayPay で個人に送ったお金は「その他／個人への送金」、手動の分類が優先', async () => {
+  const csv = '取引日,出金金額（円）,入金金額（円）,海外出金金額,通貨,変換レート（円）,利用国,取引内容,取引先,取引方法,支払い区分,利用者,取引番号\n2030/01/05 10:00:00,"3,000",-,-,-,-,-,送った金額,テスト太郎,PayPay残高,-,-,0001\n2030/01/06 10:00:00,"2,000",-,-,-,-,-,送った金額,テスト花子,PayPay残高,-,-,0002\n';
+  const u = emptyUserState();
+  u.dict[learnKeyFor('テスト花子')] = { category: '交際費', subcategory: '交際費' };
+  const L = buildLedger([{ id: 'p', name: 'paypay-test.csv', text: csv, importedAt: '', seq: 0 }], u);
+  const by = Object.fromEntries(L.transactions.map((t) => [t.merchant, `${t.category}/${t.subcategory}`]));
+  assert.equal(by['テスト太郎'], 'その他/個人への送金');
+  assert.equal(by['テスト花子'], '交際費/交際費');
+});
