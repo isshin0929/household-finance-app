@@ -527,7 +527,6 @@ input, select { border-radius: 0; border-color: var(--border); background: var(-
 .donut.labeled .donut-pct { fill: var(--text-secondary); font-size: 11px; font-family: var(--mono); }
 .donut-leader { fill: none; stroke-width: 1; }
 .tx-glyph .icon { width: 20px; height: 20px; }
-.tx-glyph.kind-expense, .tx-glyph.kind-refund { color: var(--ink); }
 .basis .seg.wide { margin-top: 4px; }
 
 /* 資産推移：口座の出現・消失の印 */
@@ -541,3 +540,25 @@ input, select { border-radius: 0; border-color: var(--border); background: var(-
 .change-no { width: 22px; height: 22px; display: grid; place-items: center; background: var(--accent); color: #fff; font-family: var(--mono); font-size: 0.8rem; font-weight: 700; }
 .change-date { font-family: var(--mono); font-weight: 700; font-size: 0.85rem; }
 .change-row { display: flex; justify-content: space-between; gap: 8px; font-size: 0.86rem; color: var(--text-secondary); }
+
+/* 入出金：カテゴリごとのアイコンの色 */
+.tx-glyph { --c: var(--ink); color: #fff; border-color: var(--c); background: var(--c); }
+.tx-glyph.cat-food { --c: #c2470c; }
+.tx-glyph.cat-basket { --c: #2a7466; }
+.tx-glyph.cat-hobby { --c: #7a4fb5; }
+.tx-glyph.cat-social { --c: #b83d72; }
+.tx-glyph.cat-train { --c: #2b67a6; }
+.tx-glyph.cat-shirt { --c: #a64d86; }
+.tx-glyph.cat-medical { --c: #c03737; }
+.tx-glyph.cat-car { --c: #46545f; }
+.tx-glyph.cat-book { --c: #7f651c; }
+.tx-glyph.cat-gift { --c: #9a6f12; }
+.tx-glyph.cat-cash { --c: #557228; }
+.tx-glyph.cat-bolt { --c: #a87700; }
+.tx-glyph.cat-phone { --c: #2a7fa6; }
+.tx-glyph.cat-house { --c: #84532f; }
+.tx-glyph.cat-tax { --c: #5e5e5e; }
+.tx-glyph.cat-shield { --c: #36684a; }
+.tx-glyph.cat-dots, .tx-glyph.cat-question { --c: #6f6f6f; }
+.tx-glyph.kind-income { --c: var(--pos); background: var(--pos); color: #fff; }
+.tx-glyph.kind-transfer, .tx-glyph.kind-point { --c: #7a7a7a; color: var(--c); background: transparent; }

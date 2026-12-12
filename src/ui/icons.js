@@ -63,7 +63,12 @@ const CATEGORY_ICON = /** @type {Record<string, string>} */ ({
   収入: 'income', 未分類: 'question', 振替: 'transfer', ポイント: 'point',
 });
 
+/** カテゴリのアイコン名（色分けの class 名にも使う）。 @param {string} category */
+export function categoryIconName(category) {
+  return CATEGORY_ICON[category] ?? 'dots';
+}
+
 /** カテゴリのアイコン。 @param {string} category */
 export function categoryIcon(category) {
-  return icon(CATEGORY_ICON[category] ?? 'dots');
+  return icon(categoryIconName(category));
 }

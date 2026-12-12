@@ -1,7 +1,7 @@
 // @ts-check
 /** 画面群。すべて ctx（状態と操作）を受け取って DOM を返す純粋な描画関数。 */
 import { h, dialog, download, toast } from './dom.js';
-import { categoryIcon, icon } from './icons.js';
+import { categoryIcon, categoryIconName, icon } from './icons.js';
 import { barChart, donut, hbars, lineChart, meter } from './charts.js';
 import {
   accountChanges, accountGroups, assetBreakdown, assetSeries, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, filterTx, latestAccounts, monthly, paypayAnalysis, pointSummary,
@@ -509,7 +509,10 @@ function txRow(ctx, t, withDate = false) {
     h(
       'button',
       { class: 'tx-btn', onclick: () => editTx(ctx, t), 'aria-label': `${t.date} ${t.description} の詳細・カテゴリ編集` },
-      h('span', { class: `tx-glyph kind-${t.kind}`, 'aria-hidden': 'true' }, categoryIcon(t.kind === 'transfer' ? '振替' : t.kind === 'point' ? 'ポイント' : t.category)),
+      (() => {
+        const c = t.kind === 'transfer' ? '振替' : t.kind === 'point' ? 'ポイント' : t.category;
+        return h('span', { class: `tx-glyph kind-${t.kind} cat-${categoryIconName(c)}`, 'aria-hidden': 'true' }, categoryIcon(c));
+      })(),
       h(
         'div',
         { class: 'tx-main' },
@@ -617,7 +620,7 @@ function editTx(ctx, t) {
 /** 家計簿画面の 支出/収入 @type {'expense'|'income'} */
 let lastMode = 'expense';
 /** 中項目まで表示するか */
-let showSubs = false;
+let showSubs = true;
 
 /** @param {Ctx} ctx */
 function analysis(ctx) {
@@ -1169,6 +1172,14 @@ function data(ctx) {
     card(
       `取り込み済みファイル（${ctx.state.files.length}）`,
       h(
+        'p',
+        { class: 'hint' },
+        `明細 ${L.transactions.length}件`,
+        L.coverage.mf ? `／マネフォ ${L.coverage.mf.from}〜${L.coverage.mf.to}` : '',
+        L.coverage.paypayMonths.size ? `／PayPay ${[...L.coverage.paypayMonths].sort()[0]}〜${[...L.coverage.paypayMonths].sort().at(-1)}（${L.coverage.paypayMonths.size}か月）` : '',
+      ),
+      h('details', { class: 'table-toggle' }, h('summary', null, 'ファイル一覧を見る・削除する'),
+      h(
         'div',
         { class: 'table-scroll' },
         h(
@@ -1206,16 +1217,9 @@ function data(ctx) {
               ),
           ),
         ),
-      ),
-      h(
-        'p',
-        { class: 'hint' },
-        `明細 ${L.transactions.length}件`,
-        L.coverage.mf ? `／マネフォ ${L.coverage.mf.from}〜${L.coverage.mf.to}` : '',
-        L.coverage.paypayMonths.size ? `／PayPay ${[...L.coverage.paypayMonths].sort()[0]}〜${[...L.coverage.paypayMonths].sort().at(-1)}（${L.coverage.paypayMonths.size}か月）` : '',
-      ),
+      )),
     ),
-    L.log.length ? card('取り込みログ', h('ul', { class: 'log' }, L.log.map((l) => h('li', null, l.message)))) : null,
+    L.log.length ? card('取り込みログ', h('details', { class: 'table-toggle' }, h('summary', null, `${L.log.length}件のログを見る`), h('ul', { class: 'log' }, L.log.map((l) => h('li', null, l.message))))) : null,
     card(
       'バックアップ',
       h('p', { class: 'warn' }, h('span', { 'aria-hidden': 'true' }, '▲ '), 'バックアップファイルには家計データ（明細・残高）がすべて含まれます。保存先と共有に注意してください。パスワードを設定すると暗号化（AES-256-GCM）して書き出します。'),
