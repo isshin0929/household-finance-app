@@ -88,8 +88,8 @@ function dataMonths(ctx) {
 
 // ======================= 期間の切り替え =======================
 /** @typedef {import('../core/analytics.js').Scale} Scale */
-const SCALES = /** @type {[Scale, string][]} */ ([['week', '週'], ['month', '月'], ['year', '年']]);
-const PREV_NAME = { week: '前週', month: '前月', year: '前年' };
+const SCALES = /** @type {[Scale, string][]} */ ([['month', '月'], ['year', '年'], ['all', '全期間']]);
+const PREV_NAME = { week: '前週', month: '前月', year: '前年', all: '' };
 /** 最後に選んだスケール（画面を移っても保つ） @type {Scale} */
 let lastScale = 'month';
 /** 最後に見ていた期間 @type {Partial<Record<Scale, string>>} */
@@ -101,7 +101,7 @@ function currentPeriod(ctx) {
   const txs = ctx.state.ledger.transactions;
   const ps = params.get('scale');
   /** @type {Scale} */
-  const scale = ps === 'week' || ps === 'month' || ps === 'year' ? ps : lastScale;
+  const scale = ps === 'month' || ps === 'year' || ps === 'all' ? ps : lastScale === 'week' ? 'month' : lastScale;
   lastScale = scale;
   const lastDate = txs[0]?.date ?? new Date().toISOString().slice(0, 10);
   const firstDate = txs[txs.length - 1]?.date ?? lastDate;
@@ -110,11 +110,12 @@ function currentPeriod(ctx) {
   const p = params.get('p') ?? lastKey[scale];
   const key = p && periodKeyOf(scale, periodRange(scale, p).from) === p && p >= first && p <= last ? p : last;
   lastKey[scale] = key;
-  return { scale, key, first, last, ...periodRange(scale, key), label: periodLabel(scale, key) };
+  const range = scale === 'all' ? { from: firstDate, to: lastDate } : periodRange(scale, key);
+  return { scale, key, first, last, ...range, label: periodLabel(scale, key) };
 }
 
 /**
- * 週・月・年の切り替えと、前後の期間への移動。
+ * 月・年・全期間の切り替えと、前後の期間への移動。
  * @param {Ctx} ctx @param {string} path @param {ReturnType<typeof currentPeriod>} P
  */
 function periodControl(ctx, path, P) {
@@ -129,7 +130,9 @@ function periodControl(ctx, path, P) {
         h('button', { class: sc === P.scale ? 'on' : null, 'aria-pressed': String(sc === P.scale), onclick: () => go(sc, periodKeyOf(sc, P.to < periodRange(P.scale, P.last).to ? P.to : periodRange(P.scale, P.last).to)) }, label),
       ),
     ),
-    h(
+    P.scale === 'all'
+      ? h('div', { class: 'period-nav' }, h('span', { class: 'period-label' }, `${P.from.slice(0, 7).replace('-', '/')}〜${P.to.slice(0, 7).replace('-', '/')}`))
+      : h(
       'div',
       { class: 'period-nav' },
       h('button', { class: 'icon-btn', 'aria-label': `${PREV_NAME[P.scale]}へ`, disabled: P.key <= P.first, onclick: () => go(P.scale, shiftPeriod(P.scale, P.key, -1)) }, icon('chevronLeft')),
@@ -598,11 +601,14 @@ function analysis(ctx) {
   const txs = cash ? cashBasis(ctx.state.ledger.transactions) : ctx.state.ledger.transactions;
   const sums = summarizeBy(txs, P.scale);
   const cur = sums.get(P.key);
-  const prev = sums.get(shiftPeriod(P.scale, P.key, -1));
-  const count = P.scale === 'week' ? 12 : P.scale === 'month' ? 13 : 100;
-  const all = periodKeys(P.scale, P.first, P.last);
-  const end = all.indexOf(P.key);
-  const recent = all.slice(Math.max(0, end - count + 1), end + 1);
+  const prev = P.scale === 'all' ? undefined : sums.get(shiftPeriod(P.scale, P.key, -1));
+  // 推移グラフ：月は直近13か月、年・全期間は年ごと
+  const trendScale = P.scale === 'month' ? 'month' : 'year';
+  const trendSums = trendScale === P.scale ? sums : summarizeBy(txs, trendScale);
+  const tAll = periodKeys(trendScale, periodKeyOf(trendScale, txs[txs.length - 1]?.date ?? P.from), periodKeyOf(trendScale, txs[0]?.date ?? P.to));
+  const endKey = P.scale === 'all' ? tAll[tAll.length - 1] : P.key;
+  const end = tAll.indexOf(endKey);
+  const recent = tAll.slice(Math.max(0, end - (trendScale === 'month' ? 12 : 100)), end + 1);
   const cats = categoryBreakdown(txs, P, mode);
   const total = cats.reduce((s, c) => s + c.value, 0);
   /** @type {Record<string, string>} */
@@ -681,20 +687,21 @@ function analysis(ctx) {
         title: '期間ごとの収入と支出',
         width: 360,
         height: 200,
-        labels: recent.map((x) => periodShortLabel(P.scale, x)),
+        labels: recent.map((x) => periodShortLabel(trendScale, x)),
         series: [
-          { name: '収入', color: 'var(--series-1)', values: recent.map((x) => sums.get(x)?.income ?? 0) },
-          { name: '支出', color: 'var(--series-2)', values: recent.map((x) => sums.get(x)?.expense ?? 0) },
+          { name: '収入', color: 'var(--series-1)', values: recent.map((x) => trendSums.get(x)?.income ?? 0) },
+          { name: '支出', color: 'var(--series-2)', values: recent.map((x) => trendSums.get(x)?.expense ?? 0) },
         ],
-        onSelect: (i) => ctx.go('', { scale: P.scale, p: recent[i] }),
+        onSelect: (i) => ctx.go('', { scale: trendScale, p: recent[i] }),
       }),
       tableToggle(
         ['期間', '収入', '支出', '収支'],
-        recent.map((x) => [periodLabel(P.scale, x), formatYen(sums.get(x)?.income ?? 0), formatYen(sums.get(x)?.expense ?? 0), formatSignedYen(sums.get(x)?.net ?? 0)]),
+        recent.map((x) => [periodLabel(trendScale, x), formatYen(trendSums.get(x)?.income ?? 0), formatYen(trendSums.get(x)?.expense ?? 0), formatSignedYen(trendSums.get(x)?.net ?? 0)]),
       ),
     ),
   );
   onSwipe(root, (dir) => {
+    if (P.scale === 'all') return;
     const k = shiftPeriod(P.scale, P.key, dir);
     if (k >= P.first && k <= P.last) ctx.go('', { scale: P.scale, p: k });
   });

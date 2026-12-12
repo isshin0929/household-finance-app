@@ -364,7 +364,7 @@ export function latestAccounts(balances) {
 }
 
 // ======================= 期間（週・月・年） =======================
-/** @typedef {'week'|'month'|'year'} Scale */
+/** @typedef {'week'|'month'|'year'|'all'} Scale  all＝全期間（キーは常に 'all'） */
 
 /** @param {string} d YYYY-MM-DD @param {number} n */
 function addDays(d, n) {
@@ -378,6 +378,7 @@ function addDays(d, n) {
  * @param {Scale} scale @param {string} date YYYY-MM-DD
  */
 export function periodKeyOf(scale, date) {
+  if (scale === 'all') return 'all';
   if (scale === 'year') return date.slice(0, 4);
   if (scale === 'month') return date.slice(0, 7);
   const wd = (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7; // 月曜=0
@@ -386,6 +387,7 @@ export function periodKeyOf(scale, date) {
 
 /** 期間の初日・末日。 @param {Scale} scale @param {string} key */
 export function periodRange(scale, key) {
+  if (scale === 'all') return { from: '0000-01-01', to: '9999-12-31' };
   if (scale === 'year') return { from: `${key}-01-01`, to: `${key}-12-31` };
   if (scale === 'month') {
     const [y, m] = key.split('-').map(Number);
@@ -396,6 +398,7 @@ export function periodRange(scale, key) {
 
 /** n 期間ずらしたキー。 @param {Scale} scale @param {string} key @param {number} n */
 export function shiftPeriod(scale, key, n) {
+  if (scale === 'all') return 'all';
   if (scale === 'year') return String(Number(key) + n);
   if (scale === 'month') return addMonths(key, n);
   return addDays(key, 7 * n);
@@ -403,6 +406,7 @@ export function shiftPeriod(scale, key, n) {
 
 /** 画面表示用の期間名。 @param {Scale} scale @param {string} key */
 export function periodLabel(scale, key) {
+  if (scale === 'all') return '全期間';
   if (scale === 'year') return `${key}年`;
   if (scale === 'month') return `${key.slice(0, 4)}年${Number(key.slice(5))}月`;
   const { to } = periodRange(scale, key);
@@ -412,6 +416,7 @@ export function periodLabel(scale, key) {
 
 /** グラフの軸用の短い期間名。 @param {Scale} scale @param {string} key */
 export function periodShortLabel(scale, key) {
+  if (scale === 'all') return '全期間';
   if (scale === 'year') return key;
   if (scale === 'month') return `${Number(key.slice(5))}月`;
   return `${Number(key.slice(5, 7))}/${Number(key.slice(8, 10))}`;
@@ -451,6 +456,7 @@ export function summarizeBy(txs, scale) {
 
 /** 最初から最後までの期間キー一覧（データのない期間も含む）。 @param {Scale} scale @param {string} first @param {string} last */
 export function periodKeys(scale, first, last) {
+  if (scale === 'all') return ['all'];
   const out = [];
   for (let k = first; k <= last && out.length < 2000; k = shiftPeriod(scale, k, 1)) out.push(k);
   return out;
