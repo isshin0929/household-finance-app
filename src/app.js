@@ -8,6 +8,7 @@ import * as db from './store/db.js';
 import { dialog, h, replace, toast } from './ui/dom.js';
 import { views } from './ui/views.js';
 import { icon } from './ui/icons.js';
+import { busyLine, closeSheet, haptic, playEnter, setHaptics } from './ui/motion.js';
 import { CONFIG } from './config.js';
 import * as drive from './drive.js';
 
@@ -28,6 +29,7 @@ import * as drive from './drive.js';
  * @property {Record<string, string>} [driveSeen]  Drive ファイル ID → 取り込んだ版（md5）
  * @property {string} [driveSyncedAt]
  * @property {'cash'|'use'} [basis]  家計簿の集計基準（既定は使った日 = use）
+ * @property {boolean} [haptics]  触ったときの振動（既定はオン）
  */
 
 /** @type {AppState} */
@@ -47,6 +49,7 @@ function clientId() {
 /** @param {Settings} s */
 async function saveSettings(s) {
   state.settings = s;
+  setHaptics(s.haptics !== false);
   await db.setKV('settings', s);
   if (clientId()) drive.loadGis().catch(() => {});
   render();
@@ -62,11 +65,15 @@ async function syncDrive() {
   }
   if (syncing) return;
   syncing = true;
+  busyLine(true);
   try {
     await drive.getToken(id); // ポップアップを開くため最初に呼ぶ
     toast('Drive を確認しています…');
     const r = await drive.fetchNewFiles({ folderId: state.settings.driveFolderId, folderName: CONFIG.driveFolderName, seen: state.settings.driveSeen ?? {} });
-    if (r.items.length) await importTexts(r.items);
+    if (r.items.length) {
+      await importTexts(r.items);
+      haptic('success');
+    }
     else toast(`新しいファイルはありません（フォルダ内 ${r.total}ファイル）`);
     await saveSettings({ ...state.settings, driveSeen: r.seen, driveSyncedAt: new Date().toISOString() });
   } catch (e) {
@@ -74,6 +81,7 @@ async function syncDrive() {
     toast(e instanceof Error ? e.message : String(e), 'error');
   } finally {
     syncing = false;
+    busyLine(false);
   }
 }
 
@@ -235,6 +243,7 @@ async function load() {
   state.user = { ...emptyUserState(), dismissed: {}, ...((await db.getKV('user')) ?? {}) };
   state.budgets = (await db.getKV('budgets')) ?? {};
   state.settings = (await db.getKV('settings')) ?? {};
+  setHaptics(state.settings.haptics !== false);
   rebuild();
   render();
 }
@@ -290,6 +299,7 @@ function render() {
   const main = /** @type {HTMLElement} */ (document.getElementById('main'));
   const view = views[path] ?? views[''];
   const keepY = window.scrollY;
+  closeSheet();
   try {
     replace(main, view(ctx));
   } catch (e) {
@@ -299,6 +309,7 @@ function render() {
   // 同じ画面内の切り替え（支出⇔収入など）は位置を保つ。「戻る」で来たときは前に見ていた位置へ戻す
   const saved = history.state && typeof history.state.y === 'number' ? history.state.y : 0;
   window.scrollTo(0, path === lastPath ? keepY : saved);
+  playEnter(main, path === lastPath);
   lastPath = path;
 }
 

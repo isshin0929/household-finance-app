@@ -3,8 +3,9 @@
 import { h, dialog, download, toast } from './dom.js';
 import { categoryIcon, categoryIconName, icon } from './icons.js';
 import { barChart, donut, hbars, lineChart, meter } from './charts.js';
+import { countUp, enteringBySwipe, followSwipe, haptic, pullToRefresh, setEnter, sheet } from './motion.js';
 import {
-  accountChanges, accountGroups, assetBreakdown, assetSeries, budgetKey, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, filterTx, latestAccounts, monthly, paypayAnalysis, pointSummary,
+  accountChanges, accountGroups, assetBreakdown, assetSeries, budgetKey, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, incomeOf, filterTx, latestAccounts, monthly, paypayAnalysis, pointSummary,
 } from '../core/analytics.js';
 import { learnKeyFor } from '../core/categorize.js';
 import { withCategoryEdit } from '../core/ledger.js';
@@ -135,33 +136,11 @@ function periodControl(ctx, path, P) {
       : h(
       'div',
       { class: 'period-nav' },
-      h('button', { class: 'icon-btn', 'aria-label': `${PREV_NAME[P.scale]}へ`, disabled: P.key <= P.first, onclick: () => { rememberVisibleCategory(); go(P.scale, shiftPeriod(P.scale, P.key, -1)); } }, icon('chevronLeft')),
+      h('button', { class: 'icon-btn', 'aria-label': `${PREV_NAME[P.scale]}へ`, disabled: P.key <= P.first, onclick: () => { haptic(); rememberVisibleCategory(); setEnter(-1); go(P.scale, shiftPeriod(P.scale, P.key, -1)); } }, icon('chevronLeft')),
       h('span', { class: 'period-label', 'aria-live': 'polite' }, P.label),
-      h('button', { class: 'icon-btn', 'aria-label': '次へ', disabled: P.key >= P.last, onclick: () => { rememberVisibleCategory(); go(P.scale, shiftPeriod(P.scale, P.key, 1)); } }, icon('chevron')),
+      h('button', { class: 'icon-btn', 'aria-label': '次へ', disabled: P.key >= P.last, onclick: () => { haptic(); rememberVisibleCategory(); setEnter(1); go(P.scale, shiftPeriod(P.scale, P.key, 1)); } }, icon('chevron')),
     ),
   );
-}
-
-/**
- * 左右のスワイプで前後の期間へ移る（右へスワイプ＝前、左へ＝次）。
- * 横スクロールする表・グラフの上では反応しない。
- * @param {HTMLElement} el @param {(dir: -1|1) => void} fn
- */
-function onSwipe(el, fn) {
-  /** @type {{x: number, y: number, t: number}|null} */
-  let st = null;
-  el.addEventListener('touchstart', (e) => {
-    const target = /** @type {Element} */ (e.target);
-    st = e.touches.length === 1 && !target.closest('.table-scroll, input, select, textarea') ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() } : null;
-  }, { passive: true });
-  el.addEventListener('touchend', (e) => {
-    if (!st) return;
-    const dx = e.changedTouches[0].clientX - st.x;
-    const dy = e.changedTouches[0].clientY - st.y;
-    const quick = Date.now() - st.t < 800;
-    st = null;
-    if (quick && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) fn(dx > 0 ? -1 : 1);
-  }, { passive: true });
 }
 
 /** 増減率の表示。 @param {number} cur @param {number|undefined} prev */
@@ -389,6 +368,11 @@ function more(ctx) {
       ),
     ),
     h(
+      'section',
+      { class: 'card basis' },
+      h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: ctx.state.settings.haptics !== false, onchange: (/** @type {Event} */ e) => ctx.saveSettings({ ...ctx.state.settings, haptics: /** @type {HTMLInputElement} */ (e.target).checked }) }), '触ったときに振動する（Android）'),
+    ),
+    h(
       'ul',
       { class: 'menu' },
       items.map(([p, label, ic, sub]) =>
@@ -585,6 +569,7 @@ function editTx(ctx, t) {
           if (memo.value.trim()) memos[t.id] = memo.value.trim();
           else delete memos[t.id];
           close();
+          haptic('success');
           await ctx.saveUser({ ...u, memos });
         },
       },
@@ -667,6 +652,9 @@ function restoreVisibleCategory() {
   });
 }
 
+/** 目標を超えた光を出したカテゴリ（同じ期間で何度も光らせない） @type {Set<string>} */
+const flashed = new Set();
+
 /** @param {Ctx} ctx */
 function analysis(ctx) {
   if (!ctx.state.files.length) return empty(ctx);
@@ -680,7 +668,8 @@ function analysis(ctx) {
   const txs = cash ? cashBasis(ctx.state.ledger.transactions) : ctx.state.ledger.transactions;
   const sums = summarizeBy(txs, P.scale);
   const cur = sums.get(P.key);
-  const prev = P.scale === 'all' ? undefined : sums.get(shiftPeriod(P.scale, P.key, -1));
+  const prevKey = P.scale === 'all' ? '' : shiftPeriod(P.scale, P.key, -1);
+  const prev = prevKey ? sums.get(prevKey) : undefined;
   // 推移グラフ：月は直近13か月、年・全期間は年ごと
   const trendScale = P.scale === 'month' ? 'month' : 'year';
   const trendSums = trendScale === P.scale ? sums : summarizeBy(txs, trendScale);
@@ -690,15 +679,36 @@ function analysis(ctx) {
   const recent = tAll.slice(Math.max(0, end - (trendScale === 'month' ? 12 : 100)), end + 1);
   const cats = categoryBreakdown(txs, P, mode);
   const total = cats.reduce((s, c) => s + c.value, 0);
+  // 前の期間のカテゴリ別（前月比の矢印用）
+  const prevCats = prevKey && P.scale !== 'all' ? categoryBreakdown(txs, periodRange(P.scale, prevKey), mode) : [];
+  const prevOf = (/** @type {string} */ c) => prevCats.find((y) => y.name === c)?.value ?? 0;
+  /** 大分類だけ、前の期間から ±20% 以上かつ 3,000 円以上動いたときに矢印を出す。 @param {number} v @param {number} pv */
+  const trend = (v, pv) => {
+    if (!pv || Math.abs(v - pv) < 3000) return null;
+    const r = (v - pv) / pv;
+    if (Math.abs(r) < 0.2) return null;
+    const up = r > 0;
+    const bad = mode === 'expense' ? up : !up;
+    return h('span', { class: `trend ${bad ? 'bad' : 'good'}`, title: `${PREV_NAME[P.scale]}より${up ? '増' : '減'}` }, `${up ? '↑' : '↓'}${Math.round(Math.abs(r) * 100)}%`);
+  };
   // 目標（月予算）：月はそのまま、年は12倍。全期間と収入では出さない
   const factor = P.scale === 'month' ? 1 : P.scale === 'year' ? 12 : 0;
   const budgets = ctx.state.budgets;
   const target = (/** @type {string} */ key) => (mode === 'expense' && factor && budgets[key] > 0 ? budgets[key] * factor : 0);
-  /** 目標との比較の表示。 @param {number} value @param {number} goal */
-  const goalLine = (value, goal) =>
-    goal
-      ? h('span', { class: `goal ${value > goal ? 'over' : ''}` }, value > goal ? `目標 ${formatYen(goal)}・${formatYen(value - goal)} 超過` : `目標 ${formatYen(goal)}・残り ${formatYen(goal - value)}`)
-      : null;
+  /** 目標の進み具合（細い線）と残り・超過。 @param {string} key @param {number} value @param {number} goal */
+  const goalLine = (key, value, goal) => {
+    if (!goal) return null;
+    const rate = value / goal;
+    const fk = `${P.scale}:${P.key}:${key}`;
+    const flash = rate > 1 && !flashed.has(fk);
+    if (flash) flashed.add(fk);
+    return h(
+      'span',
+      { class: `goal ${rate > 1 ? 'over' : rate >= 0.8 ? 'near' : ''}${flash ? ' flash' : ''}` },
+      h('span', { class: 'goal-bar' }, h('span', { class: 'goal-fill', style: { width: `${Math.min(100, rate * 100)}%` } })),
+      h('span', { class: 'goal-text' }, rate > 1 ? `目標 ${formatYen(goal)}・${formatYen(value - goal)} 超過` : `目標 ${formatYen(goal)}・残り ${formatYen(goal - value)}`),
+    );
+  };
   /** @type {Record<string, string>} */
   const range = cash ? { from: P.from, to: P.to, source: 'mf' } : { from: P.from, to: P.to };
   const nav = (/** @type {Record<string, string>} */ q) => ctx.go('', { scale: P.scale, p: P.key, ...q });
@@ -706,19 +716,55 @@ function analysis(ctx) {
     h('div', { class: `seg ${cls}`, role: 'group', 'aria-label': label }, opts.map(([, text, on, fn]) => h('button', { class: on ? 'on' : null, 'aria-pressed': String(on), onclick: fn }, text)));
   const kind = mode === 'expense' ? 'expense' : 'income';
   const color = (/** @type {number} */ i) => (i < 7 ? `var(--series-${i + 1})` : 'var(--other)');
-  const root = h(
+  /** カテゴリの明細を下からのシートで見せる。 @param {string} category @param {string} [sub] @param {HTMLElement} [row] */
+  const openCategory = (category, sub, row) => {
+    const list = txs.filter(
+      (t) => t.date >= P.from && t.date <= P.to && t.category === category && (!sub || (t.subcategory || '未分類') === sub) && (mode === 'expense' ? expenseOf(t) : incomeOf(t)) !== 0,
+    );
+    const sum = list.reduce((a, t) => a + (mode === 'expense' ? expenseOf(t) : incomeOf(t)), 0);
+    document.querySelectorAll('.cat-row.selected').forEach((e) => e.classList.remove('selected'));
+    row?.classList.add('selected');
+    haptic();
+    sheet(`${P.label}・${sub ? `${category}／${sub}` : category}`, (close) => [
+      h('p', { class: 'sheet-sum' }, `${list.length}件 `, h('strong', { class: 'money' }, formatYen(sum))),
+      txGroups(ctx, list.slice(0, 200)),
+      list.length > 200 ? h('p', { class: 'hint' }, `ほか${list.length - 200}件`) : null,
+      h(
+        'div',
+        { class: 'actions sheet-actions' },
+        h('a', { class: 'button primary', href: `#/tx?${new URLSearchParams({ ...range, category, ...(sub ? { subcategory: sub } : {}), kind })}`, onclick: () => close() }, '入出金ですべて見る'),
+      ),
+    ]);
+    // 閉じたら選択の寸法線を少し残してから消す
+    document.querySelector('dialog.sheet')?.addEventListener('close', () => window.setTimeout(() => row?.classList.remove('selected'), 500));
+  };
+  const catLink = (/** @type {string} */ category, /** @type {string|undefined} */ sub) => ({
+    href: `#/tx?${new URLSearchParams({ ...range, category, ...(sub ? { subcategory: sub } : {}), kind })}`,
+    onclick: (/** @type {MouseEvent} */ e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+      e.preventDefault();
+      openCategory(category, sub, /** @type {HTMLElement} */ (e.currentTarget));
+    },
+  });
+  const sumIncome = h('span', { class: 'money' });
+  const sumExpense = h('span', { class: 'money neg' });
+  const sumNet = h('span', { class: `money ${(cur?.net ?? 0) < 0 ? 'neg' : 'pos'}` });
+  countUp(sumIncome, 'income', cur?.income ?? 0, formatYen);
+  countUp(sumExpense, 'expense', cur?.expense ?? 0, formatYen);
+  countUp(sumNet, 'net', cur?.net ?? 0, formatSignedYen);
+  const animateDonut = !enteringBySwipe();
+  const body = h(
     'div',
-    { class: 'stack' },
-    periodControl(ctx, '', P),
+    { class: 'stack swipe-body' },
     h(
       'section',
       { class: 'card' },
       h(
         'dl',
         { class: 'summary' },
-        h('dt', null, '収入'), h('dd', null, money(cur?.income ?? 0, { signed: false })),
-        h('dt', null, '支出'), h('dd', null, h('span', { class: 'money neg' }, formatYen(cur?.expense ?? 0))),
-        h('dt', { class: 'total' }, '収支'), h('dd', { class: 'total' }, money(cur?.net ?? 0)),
+        h('dt', null, '収入'), h('dd', null, sumIncome),
+        h('dt', null, '支出'), h('dd', null, sumExpense),
+        h('dt', { class: 'total' }, '収支'), h('dd', { class: 'total' }, sumNet),
       ),
       h('p', { class: 'hint' }, cash ? '引き落とし日で集計（マネフォ基準）' : '使った日で集計（PayPay は店ごと）', ' ・ ', h('a', { href: '#/more' }, '変更')),
       prev ? h('p', { class: 'hint' }, `${PREV_NAME[P.scale]}：収入 ${formatYen(prev.income)} ／ 支出 ${formatYen(prev.expense)}（支出 ${changeText(cur?.expense ?? 0, prev.expense)}）`) : null,
@@ -732,7 +778,11 @@ function analysis(ctx) {
       ], 'wide'),
       cats.length
         ? [
-            donut({ title: `${P.label}の${mode === 'expense' ? '支出' : '収入'}`, items: cats, legend: false, labels: true, onSelect: (name) => ctx.go('tx', { ...range, category: name, kind }) }),
+            h(
+              'div',
+              { class: animateDonut ? 'donut-anim' : null },
+              donut({ title: `${P.label}の${mode === 'expense' ? '支出' : '収入'}`, items: cats, legend: false, labels: true, onSelect: (name) => openCategory(name, undefined, /** @type {HTMLElement|undefined} */ (document.querySelector(`.cat-row[data-cat="${CSS.escape(name)}"]`) ?? undefined)) }),
+            ),
             h(
               'div',
               { class: 'cat-head' },
@@ -743,42 +793,43 @@ function analysis(ctx) {
             h(
               'ul',
               { class: 'cat-list' },
-              cats.map((c, i) =>
-                h(
+              cats.map((c, i) => {
+                const g = target(c.name);
+                return h(
                   'li',
                   null,
                   h(
                     'a',
-                    { class: `cat-row ${target(c.name) && c.value > target(c.name) ? 'over' : ''}`, 'data-cat': c.name, href: `#/tx?${new URLSearchParams({ ...range, category: c.name, kind })}` },
+                    { class: `cat-row ${g && c.value > g ? 'over' : ''}`, 'data-cat': c.name, ...catLink(c.name, undefined) },
                     h('span', { class: 'sw', style: { background: color(i) } }),
-                    h('span', { class: 'cat-name' }, c.name),
+                    h('span', { class: 'cat-name' }, c.name, trend(c.value, prevOf(c.name))),
                     h('span', { class: 'pct' }, `${((c.value / total) * 100).toFixed(1)}%`),
                     h('span', { class: 'money' }, formatYen(c.value)),
-                    goalLine(c.value, target(c.name)),
+                    goalLine(c.name, c.value, g),
                   ),
                   showSubs
                     ? h(
                         'ul',
                         { class: 'sub-list' },
                         c.subs.map((s) => {
-                          const g = target(budgetKey(c.name, s.name));
+                          const sg = target(budgetKey(c.name, s.name));
                           return h(
                             'li',
                             null,
                             h(
                               'a',
-                              { class: `cat-row ${g && s.value > g ? 'over' : ''}`, 'data-cat': budgetKey(c.name, s.name), href: `#/tx?${new URLSearchParams({ ...range, category: c.name, subcategory: s.name, kind })}` },
+                              { class: `cat-row ${sg && s.value > sg ? 'over' : ''}`, 'data-cat': budgetKey(c.name, s.name), ...catLink(c.name, s.name) },
                               h('span', { class: 'cat-name' }, s.name),
                               h('span', { class: 'pct' }, `${((s.value / total) * 100).toFixed(1)}%`),
                               h('span', { class: 'money' }, formatYen(s.value)),
-                              goalLine(s.value, g),
+                              goalLine(budgetKey(c.name, s.name), s.value, sg),
                             ),
                           );
                         }),
                       )
                     : null,
-                ),
-              ),
+                );
+              }),
             ),
           ]
         : h('p', { class: 'hint' }, `${P.label}の${mode === 'expense' ? '支出' : '収入'}はありません。`),
@@ -802,14 +853,24 @@ function analysis(ctx) {
       ),
     ),
   );
-  onSwipe(root, (dir) => {
-    if (P.scale === 'all') return;
+  const root = h('div', { class: 'stack' }, periodControl(ctx, '', P), body);
+  const canGo = (/** @type {-1|1} */ dir) => {
+    if (P.scale === 'all') return false;
     const k = shiftPeriod(P.scale, P.key, dir);
-    if (k >= P.first && k <= P.last) {
+    return k >= P.first && k <= P.last;
+  };
+  followSwipe(root, {
+    move: body,
+    canGo,
+    peek: (dir) => periodLabel(P.scale, shiftPeriod(P.scale, P.key, dir)),
+    onCommit: (dir) => {
+      haptic();
       rememberVisibleCategory();
-      ctx.go('', { scale: P.scale, p: k });
-    }
+      setEnter(dir);
+      ctx.go('', { scale: P.scale, p: shiftPeriod(P.scale, P.key, dir) });
+    },
   });
+  if (ctx.clientId()) pullToRefresh(root, () => ctx.syncDrive());
   restoreVisibleCategory();
   return root;
 }
@@ -1029,6 +1090,7 @@ function budget(ctx) {
             const b = {};
             for (const { key, el } of inputs) if (Number(el.value) > 0) b[key] = Math.round(Number(el.value));
             await ctx.saveBudgets(b);
+            haptic('success');
             toast('目標を保存しました');
           },
         },
