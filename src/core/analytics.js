@@ -179,7 +179,7 @@ export function detectFixedCosts(txs, opt = {}) {
   const firstMonth = expenses.reduce((m, t) => (monthOf(t.date) < m ? monthOf(t.date) : m), monthOf(last));
   const effectiveSpan = Math.min(span, monthsBetween(firstMonth > fromMonth ? firstMonth : fromMonth, monthOf(last)));
   const out = [];
-  for (const g of groups.values()) {
+  for (const [key, g] of groups) {
     /** @type {Map<string, number>} */
     const perMonth = new Map();
     for (const t of g) perMonth.set(monthOf(t.date), (perMonth.get(monthOf(t.date)) ?? 0) - t.amount);
@@ -191,6 +191,7 @@ export function detectFixedCosts(txs, opt = {}) {
     const latest = g.reduce((a, b) => (a.date > b.date ? a : b));
     const days = g.map((t) => Number(t.date.slice(8, 10)));
     out.push({
+      key,
       merchant: latest.description,
       account: latest.account,
       category: latest.category,
@@ -232,7 +233,7 @@ export function detectRecurring(txs, opt = {}) {
   /** 月をまたぐ日付の差（26日と翌月1日は5日差）。 @param {number} a @param {number} b */
   const dayGap = (a, b) => Math.min(Math.abs(a - b), 31 - Math.abs(a - b));
   const out = [];
-  for (const g of groups.values()) {
+  for (const [key, g] of groups) {
     /** @type {Map<string, Tx[]>} */
     const perMonth = new Map();
     for (const t of g) perMonth.set(monthOf(t.date), [...(perMonth.get(monthOf(t.date)) ?? []), t]);
@@ -261,6 +262,7 @@ export function detectRecurring(txs, opt = {}) {
     const latest = g.reduce((a, b) => (a.date > b.date ? a : b));
     const avg = amounts.reduce((s, a) => s + a, 0) / amounts.length;
     out.push({
+      key,
       merchant: latest.description,
       account: latest.account,
       category: latest.category,
@@ -622,6 +624,118 @@ export function accountChanges(balances, opt = {}) {
     const limit = Math.max(minAmount, minShare * Math.max(p.assets, c.assets));
     for (const [k, v] of p.m) if (!c.m.has(k) && Math.abs(v.amount) >= limit) out.push({ date: balances[i].date, prevDate: balances[i - 1].date, type: 'disappeared', ...v });
     for (const [k, v] of c.m) if (!p.m.has(k) && Math.abs(v.amount) >= limit) out.push({ date: balances[i].date, prevDate: balances[i - 1].date, type: 'appeared', ...v });
+  }
+  return out;
+}
+
+/** 固定費の取引先キー（取引先名の揺れを丸めた名前＋口座）。 @param {Tx} t */
+export function fixedKeyOf(t) {
+  return `${fixedCostKey(t.merchant)}|${t.account}`;
+}
+
+/** これより少ない月額は固定費に数えない（数円の明細などのノイズ） */
+export const FIXED_MIN_AMOUNT = 300;
+
+/**
+ * @typedef {object} FixedItem
+ * @property {string} key
+ * @property {string} merchant
+ * @property {string} account
+ * @property {string} category
+ * @property {string} subcategory
+ * @property {number} monthlyAmount  月あたり（隔月は半分）
+ * @property {'fixed'|'recurring'|'manual'} type  ほぼ同額／金額が変わる定期支出／手動で追加
+ * @property {number} typicalDay
+ * @property {string} lastDate
+ * @property {number} lastAmount
+ * @property {string} firstMonth  直近12か月で最初に出た月
+ * @property {number} [cadence]
+ */
+
+/**
+ * 固定費の一覧。自動検出（固定費＋定期支出）に手動の追加・除外を反映する。
+ * @param {Tx[]} txs
+ * @param {Record<string, 'include'|'exclude'>} overrides  fixedKeyOf → 手動の指定
+ * @returns {{items: FixedItem[], excluded: FixedItem[]}}
+ */
+export function fixedCostPlan(txs, overrides = {}) {
+  const expenses = txs.filter((t) => t.kind === 'expense');
+  if (!expenses.length) return { items: [], excluded: [] };
+  const last = expenses.reduce((m, t) => (t.date > m ? t.date : m), '');
+  const fromMonth = addMonths(monthOf(last), -11);
+  /** @type {Map<string, Tx[]>} */
+  const byKey = new Map();
+  for (const t of expenses) {
+    if (monthOf(t.date) < fromMonth) continue;
+    const k = fixedKeyOf(t);
+    byKey.set(k, [...(byKey.get(k) ?? []), t]);
+  }
+  /** @param {string} key */
+  const extra = (key) => {
+    const g = byKey.get(key) ?? [];
+    const latest = g.reduce((a, b) => (a.date > b.date ? a : b), g[0]);
+    return {
+      lastAmount: latest ? -latest.amount : 0,
+      firstMonth: g.length ? g.map((t) => monthOf(t.date)).sort()[0] : '',
+    };
+  };
+  /** @type {FixedItem[]} */
+  const all = [
+    ...detectFixedCosts(txs).map((x) => ({ ...x, type: /** @type {const} */ ('fixed'), ...extra(x.key) })),
+    ...detectRecurring(txs).map((x) => ({ ...x, type: /** @type {const} */ ('recurring'), ...extra(x.key) })),
+  ];
+  const seen = new Set(all.map((x) => x.key));
+  for (const [key, v] of Object.entries(overrides)) {
+    if (v !== 'include' || seen.has(key)) continue;
+    const g = byKey.get(key);
+    if (!g?.length) continue;
+    /** @type {Map<string, number>} */
+    const perMonth = new Map();
+    for (const t of g) perMonth.set(monthOf(t.date), (perMonth.get(monthOf(t.date)) ?? 0) - t.amount);
+    const latest = g.reduce((a, b) => (a.date > b.date ? a : b));
+    all.push({
+      key,
+      merchant: latest.description,
+      account: latest.account,
+      category: latest.category,
+      subcategory: latest.subcategory,
+      monthlyAmount: Math.round(median([...perMonth.values()])),
+      type: 'manual',
+      typicalDay: Math.round(median(g.map((t) => Number(t.date.slice(8, 10))))),
+      lastDate: latest.date,
+      ...extra(key),
+    });
+  }
+  const items = [];
+  const excluded = [];
+  for (const x of all) {
+    if (overrides[x.key] === 'exclude') excluded.push(x);
+    else if (x.type === 'manual' || x.monthlyAmount >= FIXED_MIN_AMOUNT) items.push(x);
+  }
+  const byAmount = (/** @type {FixedItem} */ a, /** @type {FixedItem} */ b) => b.monthlyAmount - a.monthlyAmount;
+  return { items: items.sort(byAmount), excluded: excluded.sort(byAmount) };
+}
+
+/**
+ * 固定費の月ごとの実額（その月に実際に出ていった額）。
+ * @param {Tx[]} txs
+ * @param {FixedItem[]} items
+ * @returns {Map<string, {total: number, byCategory: Map<string, number>}>}
+ */
+export function fixedMonthly(txs, items) {
+  const keys = new Map(items.map((x) => [x.key, x.category]));
+  /** @type {Map<string, {total: number, byCategory: Map<string, number>}>} */
+  const out = new Map();
+  for (const t of txs) {
+    if (t.kind !== 'expense' && t.kind !== 'refund') continue;
+    const cat = keys.get(fixedKeyOf(t));
+    if (cat == null) continue;
+    const ym = monthOf(t.date);
+    let m = out.get(ym);
+    if (!m) out.set(ym, (m = { total: 0, byCategory: new Map() }));
+    const v = expenseOf(t);
+    m.total += v;
+    m.byCategory.set(cat, (m.byCategory.get(cat) ?? 0) + v);
   }
   return out;
 }

@@ -149,19 +149,21 @@ export function legend(items) {
  * @param {number} [o.height]
  * @param {(i: number) => void} [o.onSelect]
  * @param {number} [o.width]
+ * @param {boolean} [o.stacked]  系列を積み上げる（値は0以上）
  */
 export function barChart(o) {
   const W = o.width ?? 640;
   const H = o.height ?? 240;
   const pad = { l: 52, r: 8, t: 12, b: 28 };
-  const all = o.series.flatMap((x) => x.values);
+  const all = o.stacked ? o.labels.map((_, i) => o.series.reduce((a, sr) => a + Math.max(0, sr.values[i] ?? 0), 0)) : o.series.flatMap((x) => x.values);
   const ticks = niceTicks(Math.min(0, ...all), Math.max(...all, 1));
   const y0 = ticks[0];
   const y1 = ticks[ticks.length - 1];
   const n = o.labels.length;
   const band = (W - pad.l - pad.r) / Math.max(1, n);
   const gap = 2;
-  const barW = Math.max(2, Math.min(28, (band * 0.72 - gap * (o.series.length - 1)) / o.series.length));
+  const lanes = o.stacked ? 1 : o.series.length;
+  const barW = Math.max(2, Math.min(28, (band * 0.72 - gap * (lanes - 1)) / lanes));
   const Y = (/** @type {number} */ v) => pad.t + ((y1 - v) * (H - pad.t - pad.b)) / (y1 - y0);
   const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': o.title });
   for (const t of ticks) {
@@ -174,9 +176,20 @@ export function barChart(o) {
   const fit = Math.max(1, Math.floor((W - pad.l - pad.r) / (Math.max(...o.labels.map((l) => l.length)) * 7 + 10)));
   const every = Math.max(1, Math.ceil(n / fit));
   o.labels.forEach((l, i) => {
-    const groupW = barW * o.series.length + gap * (o.series.length - 1);
+    const groupW = barW * lanes + gap * (lanes - 1);
     const gx = pad.l + band * i + (band - groupW) / 2;
-    o.series.forEach((sr, j) => {
+    if (o.stacked) {
+      let acc = 0;
+      const vis = o.series.filter((sr) => (sr.values[i] ?? 0) > 0);
+      vis.forEach((sr, j) => {
+        const v = sr.values[i] ?? 0;
+        const top = Y(acc + v);
+        const bot = Y(acc);
+        acc += v;
+        const isTop = j === vis.length - 1;
+        svg.append(s('path', { d: isTop ? roundedBar(gx, top, barW, Math.max(0.5, bot - top), true) : `M${gx},${top}H${gx + barW}V${bot}H${gx}Z`, class: 'bar', style: { fill: sr.color } }));
+      });
+    } else o.series.forEach((sr, j) => {
       const v = sr.values[i] ?? 0;
       const top = Y(Math.max(0, v));
       const bot = Y(Math.min(0, v));
@@ -186,7 +199,7 @@ export function barChart(o) {
     const hit = s('rect', { x: pad.l + band * i, y: pad.t, width: band, height: H - pad.t - pad.b, class: 'hit' + (o.onSelect ? ' clickable' : '') });
     const move = (/** @type {PointerEvent} */ e) => {
       const r = svg.getBoundingClientRect();
-      show(((pad.l + band * i + band / 2) / W) * r.width, e.clientY - r.top, [h('strong', null, l), ...o.series.map((sr) => swatchLine(sr.color, `${sr.name} ${formatYen(sr.values[i] ?? 0)}`))]);
+      show(((pad.l + band * i + band / 2) / W) * r.width, e.clientY - r.top, [h('strong', null, l), ...o.series.filter((sr) => !o.stacked || (sr.values[i] ?? 0) > 0).map((sr) => swatchLine(sr.color, `${sr.name} ${formatYen(sr.values[i] ?? 0)}`))]);
     };
     hit.addEventListener('pointermove', move);
     hit.addEventListener('pointerleave', hide);

@@ -5,7 +5,7 @@ import { categoryColor, categoryIcon, categoryIconName, icon } from './icons.js'
 import { barChart, donut, hbars, lineChart, meter } from './charts.js';
 import { countUp, enteringBySwipe, followSwipe, pullToRefresh, setEnter, sheet } from './motion.js';
 import {
-  accountChanges, accountGroups, assetBreakdown, assetSeries, budgetKey, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, incomeOf, filterTx, latestAccounts, monthly, paypayAnalysis, pointSummary,
+  accountChanges, accountGroups, assetBreakdown, assetSeries, budgetKey, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, incomeOf, filterTx, fixedCostPlan, fixedKeyOf, fixedMonthly, FIXED_MIN_AMOUNT, latestAccounts, monthly, paypayAnalysis, pointSummary,
 } from '../core/analytics.js';
 import { learnKeyFor } from '../core/categorize.js';
 import { withCategoryEdit } from '../core/ledger.js';
@@ -89,6 +89,7 @@ function dataMonths(ctx) {
 
 // ======================= 期間の切り替え =======================
 /** @typedef {import('../core/analytics.js').Scale} Scale */
+/** @typedef {import('../core/analytics.js').FixedItem} FixedItem */
 const SCALES = /** @type {[Scale, string][]} */ ([['month', '月'], ['year', '年'], ['all', '全期間']]);
 const PREV_NAME = { week: '前週', month: '前月', year: '前年', all: '' };
 /** 最後に選んだスケール（画面を移っても保つ） @type {Scale} */
@@ -346,7 +347,6 @@ function more(ctx) {
     ['paypay', 'PayPay', 'card', '店別ランキング・支払い方法・カード照合'],
     ['calendar', 'カレンダー', 'calendar', '日別の収入・支出'],
     ['budget', '目標', 'target', '大分類・中分類ごとの月の目標金額'],
-    ['fixed', '固定費', 'repeat', '毎月の固定費・定期支出'],
     ['data', 'データ', 'database', '取り込み・Drive・バックアップ'],
   ];
   const basis = ctx.state.settings.basis ?? 'use';
@@ -555,6 +555,11 @@ function editTx(ctx, t) {
     const scopeAll = /** @type {HTMLInputElement} */ (h('input', { type: 'radio', name: 'scope', value: 'merchant', checked: true }));
     const scopeRow = /** @type {HTMLInputElement} */ (h('input', { type: 'radio', name: 'scope', value: 'row' }));
     const memo = /** @type {HTMLInputElement} */ (h('input', { type: 'text', value: t.memo ?? '', maxlength: 200 }));
+    const fKey = fixedKeyOf(t);
+    const fo0 = ctx.state.user.fixedOverrides ?? {};
+    const autoFixed = fixedCostPlan(ctx.state.ledger.transactions, {}).items.some((x) => x.key === fKey);
+    const isFixed = fo0[fKey] === 'include' || (autoFixed && fo0[fKey] !== 'exclude');
+    const fixedChk = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: isFixed }));
     const editable = t.kind !== 'transfer' && t.kind !== 'point';
     const linked = t.linkedId ? ctx.state.ledger.byId.get(t.linkedId) : null;
     return h(
@@ -565,6 +570,15 @@ function editTx(ctx, t) {
           let u = ctx.state.user;
           if (editable && (catSel.value !== t.category || subSel.value !== t.subcategory || scopeRow.checked)) {
             u = withCategoryEdit(u, t, { category: catSel.value, subcategory: subSel.value }, scopeRow.checked ? 'row' : 'merchant', learnKeyFor);
+          }
+          if (t.kind === 'expense' && fixedChk.checked !== isFixed) {
+            const fo = { ...(u.fixedOverrides ?? {}) };
+            if (fixedChk.checked) {
+              if (autoFixed) delete fo[fKey];
+              else fo[fKey] = 'include';
+            } else if (autoFixed) fo[fKey] = 'exclude';
+            else delete fo[fKey];
+            u = { ...u, fixedOverrides: fo };
           }
           const memos = { ...u.memos };
           if (memo.value.trim()) memos[t.id] = memo.value.trim();
@@ -595,6 +609,14 @@ function editTx(ctx, t) {
             h('label', { class: 'radio' }, scopeRow, 'この明細だけ変更'),
           )
         : h('p', { class: 'hint' }, '振替・ポイント調整は収支に含めないため、カテゴリはありません。'),
+      t.kind === 'expense'
+        ? h(
+            'label',
+            { class: 'radio' },
+            fixedChk,
+            '固定費に含める（同じ取引先・同じ口座の支出）',
+          )
+        : null,
       h('label', null, 'メモ', memo),
       h('div', { class: 'actions' }, h('button', { type: 'button', onclick: () => close() }, '閉じる'), h('button', { type: 'submit', class: 'primary' }, '保存')),
     );
@@ -794,6 +816,15 @@ function analysis(ctx) {
       openCategory(category, sub, /** @type {HTMLElement} */ (e.currentTarget));
     },
   });
+  // うち固定費（全期間では出さない）
+  let fixedLine = null;
+  if (P.scale !== 'all' && (cur?.expense ?? 0) > 0) {
+    const plan = fixedCostPlan(ctx.state.ledger.transactions, ctx.state.user.fixedOverrides ?? {});
+    const fm = fixedMonthly(txs.filter((t) => t.date >= P.from && t.date <= P.to), plan.items);
+    const f = [...fm.values()].reduce((a, m) => a + m.total, 0);
+    const e = cur?.expense ?? 0;
+    fixedLine = h('a', { class: 'fixed-line', href: '#/fixed' }, h('span', null, 'うち固定費'), h('span', { class: 'money' }, `${formatYen(f)}（${((f / e) * 100).toFixed(0)}%）`), h('span', null, '変動費'), h('span', { class: 'money' }, formatYen(e - f)));
+  }
   const sumIncome = h('span', { class: 'money' });
   const sumExpense = h('span', { class: 'money neg' });
   const sumNet = h('span', { class: `money ${(cur?.net ?? 0) < 0 ? 'neg' : 'pos'}` });
@@ -814,6 +845,7 @@ function analysis(ctx) {
         h('dt', null, '支出'), h('dd', null, sumExpense),
         h('dt', { class: 'total' }, '収支'), h('dd', { class: 'total' }, sumNet),
       ),
+      fixedLine,
       h('p', { class: 'hint' }, cash ? '引き落とし日で集計（マネフォ基準）' : '使った日で集計（PayPay は店ごと）', ' ・ ', h('a', { href: '#/more' }, '変更')),
       prev ? h('p', { class: 'hint' }, `${PREV_NAME[P.scale]}：収入 ${formatYen(prev.income)} ／ 支出 ${formatYen(prev.expense)}（支出 ${changeText(cur?.expense ?? 0, prev.expense)}）`) : null,
     ),
@@ -1256,83 +1288,121 @@ function budget(ctx) {
 }
 
 // ======================= 固定費 =======================
+/** 固定費の推移で見る月数 */
+let fixedSpan = 12;
+
 /** @param {Ctx} ctx */
 function fixed(ctx) {
   if (!ctx.state.files.length) return empty(ctx);
-  const list = detectFixedCosts(ctx.state.ledger.transactions);
-  const total = list.reduce((s, x) => s + x.monthlyAmount, 0);
-  const rec = detectRecurring(ctx.state.ledger.transactions);
-  const recTotal = rec.reduce((s, x) => s + x.monthlyAmount, 0);
+  const { params } = ctx.route();
+  const ps = Number(params.get('span'));
+  if (ps === 12 || ps === 24) fixedSpan = ps;
+  const txs = ctx.state.ledger.transactions;
+  const overrides = ctx.state.user.fixedOverrides ?? {};
+  const { items, excluded } = fixedCostPlan(txs, overrides);
+  const monthlyFixed = fixedMonthly(txs, items);
+  const months = monthly(txs);
+  const lastMonth = monthOf(txs[0]?.date ?? new Date().toISOString().slice(0, 10));
+  const keys = periodKeys('month', addMonths(lastMonth, -(fixedSpan - 1)), lastMonth);
+  const total = items.reduce((a, x) => a + x.monthlyAmount, 0);
+  const cur = monthlyFixed.get(lastMonth)?.total ?? 0;
+  const inProgress = lastMonth === new Date().toISOString().slice(0, 7);
+  const done = keys.slice(0, -1).slice(-12); // 今月（途中）を除く直近12か月
+  const avg = done.length ? Math.round(done.reduce((a, k) => a + (monthlyFixed.get(k)?.total ?? 0), 0) / done.length) : 0;
+  const avgExp = done.length ? done.reduce((a, k) => a + (months.get(k)?.expense ?? 0), 0) / done.length : 0;
+  const ratio = avgExp ? avg / avgExp : 0;
+  const prevYear = monthlyFixed.get(addMonths(lastMonth, -12))?.total;
+  const setOv = (/** @type {string} */ key, /** @type {'include'|'exclude'|null} */ v) => {
+    const fo = { ...overrides };
+    if (v) fo[key] = v;
+    else delete fo[key];
+    return ctx.saveUser({ ...ctx.state.user, fixedOverrides: fo });
+  };
+  // カテゴリごとにまとめる
+  /** @type {Map<string, FixedItem[]>} */
+  const byCat = new Map();
+  for (const x of items) byCat.set(x.category, [...(byCat.get(x.category) ?? []), x]);
+  const cats = [...byCat.entries()].map(([c, xs]) => ({ c, xs, sum: xs.reduce((a, x) => a + x.monthlyAmount, 0) })).sort((a, b) => b.sum - a.sum);
+  const recentFrom = addMonths(lastMonth, -2);
+  /** @param {FixedItem} x */
+  const badges = (x) => [
+    x.type === 'recurring' ? h('span', { class: 'badge-soft' }, x.cadence === 2 ? '隔月・金額変動' : '金額変動') : null,
+    x.type === 'manual' ? h('span', { class: 'badge-soft' }, '手動で追加') : null,
+    x.firstMonth >= recentFrom ? h('span', { class: 'badge-soft new' }, '新規') : null,
+    x.type === 'fixed' && x.lastAmount > x.monthlyAmount * 1.1 ? h('span', { class: 'badge-soft up' }, `値上がり ${formatYen(x.lastAmount)}`) : null,
+  ];
+  /** @param {FixedItem} x @param {boolean} isExcluded */
+  const row = (x, isExcluded) =>
+    h(
+      'li',
+      { class: 'fixed-row' },
+      h(
+        'div',
+        { class: 'fixed-main' },
+        h('a', { class: 'fixed-name', href: `#/tx?q=${encodeURIComponent(chainName(x.merchant).slice(0, 12))}` }, chainName(x.merchant)),
+        h('span', { class: 'money' }, formatYen(x.monthlyAmount)),
+      ),
+      h('div', { class: 'fixed-sub' }, h('span', null, `${x.subcategory}・${x.account}・${x.typicalDay}日頃`), badges(x)),
+      h(
+        'div',
+        { class: 'fixed-actions' },
+        isExcluded
+          ? h('button', { type: 'button', class: 'chip', onclick: () => setOv(x.key, null) }, '固定費に戻す')
+          : h('button', { type: 'button', class: 'chip', onclick: () => setOv(x.key, x.type === 'manual' ? null : 'exclude') }, '固定費から外す'),
+      ),
+    );
+  const catOrder = cats.map((x) => x.c);
   return h(
     'div',
     { class: 'stack' },
-    card(
-      '固定費（自動検出）',
-      h('p', { class: 'hint' }, '直近12か月で、同じ取引先・同じ口座からほぼ同額（中央値±15%）の支出が3か月以上（期間の6割以上）あるものを固定費とみなしています。'),
-      h('div', { class: 'tiles' }, tile('月あたり', formatYen(total)), tile('年あたり', formatYen(total * 12)), tile('件数', `${list.length}件`)),
-    ),
-    card(
-      '',
+    h(
+      'section',
+      { class: 'card' },
       h(
-        'div',
-        { class: 'table-scroll' },
-        h(
-          'table',
-          null,
-          h('thead', null, h('tr', null, ['取引先', 'カテゴリ', '口座', '月額', '検出月数', '支払日', '最終'].map((x) => h('th', null, x)))),
-          h(
-            'tbody',
-            null,
-            list.map((x) =>
-              h(
-                'tr',
-                null,
-                h('td', null, h('a', { href: `#/tx?q=${encodeURIComponent(chainName(x.merchant).slice(0, 12))}` }, x.merchant)),
-                h('td', null, `${x.category}／${x.subcategory}`),
-                h('td', null, x.account),
-                h('td', { class: 'num' }, formatYen(x.monthlyAmount)),
-                h('td', { class: 'num' }, `${x.months}か月`),
-                h('td', { class: 'num' }, `${x.typicalDay}日頃`),
-                h('td', null, x.lastDate),
-              ),
-            ),
-          ),
-        ),
+        'dl',
+        { class: 'summary' },
+        h('dt', null, '固定費（月あたり）'), h('dd', null, h('span', { class: 'money neg' }, formatYen(total))),
+        h('dt', null, '年あたり'), h('dd', null, formatYen(total * 12)),
+        h('dt', null, `${monthLabel(lastMonth)}の実額${inProgress ? '（途中）' : ''}`), h('dd', null, formatYen(cur)),
+        h('dt', null, '直近12か月の月平均'), h('dd', null, formatYen(avg)),
+        h('dt', { class: 'total' }, '支出に占める割合'), h('dd', { class: 'total' }, `${(ratio * 100).toFixed(1)}%`),
+      ),
+      inProgress && total > cur ? h('p', { class: 'hint' }, `今月はこのあと約${formatYen(total - cur)}の固定費が出ていく見込みです。`) : null,
+      prevYear != null ? h('p', { class: 'hint' }, `前年同月（${monthLabel(addMonths(lastMonth, -12))}）の実額 ${formatYen(prevYear)}`) : null,
+      h('p', { class: 'hint' }, `${items.length}件。直近12か月で、毎月ほぼ同額の支出と、毎月・隔月の同じ日ごろに出ていく支出を自動で見つけています（${FIXED_MIN_AMOUNT}円未満は除く）。合わないものは「固定費から外す」、足りないものは明細を開いて「固定費に含める」で直せます。`),
+    ),
+    h(
+      'section',
+      { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', null, '推移（実際に出ていった額）'), h('div', { class: 'seg', role: 'group', 'aria-label': '期間' }, [12, 24].map((n) => h('button', { class: n === fixedSpan ? 'on' : null, 'aria-pressed': String(n === fixedSpan), onclick: () => ctx.go('fixed', { span: String(n) }) }, `${n}か月`)))),
+      barChart({
+        title: '固定費の推移（カテゴリ別）',
+        width: 360,
+        height: 220,
+        stacked: true,
+        labels: keys.map((k) => periodShortLabel('month', k)),
+        series: catOrder.map((c) => ({ name: c, color: categoryColor(c), values: keys.map((k) => monthlyFixed.get(k)?.byCategory.get(c) ?? 0) })),
+      }),
+      tableToggle(
+        ['月', '固定費', '支出', '割合'],
+        keys.map((k) => {
+          const f = monthlyFixed.get(k)?.total ?? 0;
+          const e = months.get(k)?.expense ?? 0;
+          return [monthLabel(k), formatYen(f), formatYen(e), e ? `${((f / e) * 100).toFixed(1)}%` : '—'];
+        }),
       ),
     ),
-    card(
-      `定期支出（金額が変わるもの・${rec.length}件）`,
-      h('p', { class: 'hint' }, '金額は回ごとに変わるものの、毎月または隔月の同じ日ごろ（±4日）に同じ取引先・同じ口座から出ていく支出です（カードの口座振替・公共料金など）。PayPay の店舗払いは含みません。'),
-      h('div', { class: 'tiles' }, tile('月あたり（平均）', formatYen(recTotal)), tile('年あたり', formatYen(recTotal * 12))),
+    ...cats.map(({ c, xs, sum }) =>
       h(
-        'div',
-        { class: 'table-scroll' },
-        h(
-          'table',
-          null,
-          h('thead', null, h('tr', null, ['取引先', 'カテゴリ', '口座', '周期', '1回の平均', '最小〜最大', '検出回数', '支払日', '最終'].map((x) => h('th', null, x)))),
-          h(
-            'tbody',
-            null,
-            rec.map((x) =>
-              h(
-                'tr',
-                null,
-                h('td', null, h('a', { href: `#/tx?q=${encodeURIComponent(chainName(x.merchant).slice(0, 12))}` }, x.merchant)),
-                h('td', null, `${x.category}／${x.subcategory}`),
-                h('td', null, x.account),
-                h('td', null, x.cadence === 2 ? '隔月' : '毎月'),
-                h('td', { class: 'num' }, formatYen(x.averageAmount)),
-                h('td', { class: 'num' }, `${formatYen(x.minAmount)}〜${formatYen(x.maxAmount)}`),
-                h('td', { class: 'num' }, `${x.months}回`),
-                h('td', { class: 'num' }, `${x.typicalDay}日頃`),
-                h('td', null, `${x.lastDate}（${formatYen(x.lastAmount)}）`),
-              ),
-            ),
-          ),
-        ),
+        'section',
+        { class: 'card' },
+        h('div', { class: 'fixed-cat' }, h('span', { class: 'sw', style: { background: categoryColor(c) } }), h('h2', null, c), h('span', { class: 'money' }, `${formatYen(sum)}／月`)),
+        h('ul', { class: 'fixed-list' }, xs.map((x) => row(x, false))),
       ),
     ),
+    excluded.length
+      ? h('details', { class: 'card table-toggle' }, h('summary', null, `固定費から外したもの（${excluded.length}件）`), h('ul', { class: 'fixed-list' }, excluded.map((x) => row(x, true))))
+      : null,
   );
 }
 

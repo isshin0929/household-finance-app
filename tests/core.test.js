@@ -400,3 +400,19 @@ test('未分類の整理：手動で振替に指定・学習した分類は同�
   assert.equal(L.transactions.find((t) => t.description === 'テスト商店' && t.kind === 'expense').category, '食費');
   assert.equal(L.transactions.find((t) => t.description === 'テスト商店' && t.kind === 'income').category, '収入');
 });
+
+test('固定費：手動で外す・含める、少額は除く、月ごとの実額', async () => {
+  const { fixedCostPlan, fixedMonthly, fixedKeyOf } = await import('../src/core/analytics.js');
+  const mk = (m, amount, desc, cat = '通信費') => ({ id: `${m}-${desc}`, source: 'mf', date: `2030-${m}-05`, amount: -amount, description: desc, merchant: desc, account: '銀行', category: cat, subcategory: 'x', categorySource: 'mf', kind: 'expense', origType: 'expense', fileId: 'x', raw: {} });
+  const ms = ['01', '02', '03', '04', '05'];
+  const txs = [...ms.map((m) => mk(m, 990, 'テスト配信')), ...ms.map((m) => mk(m, 2, 'テスト少額')), mk('03', 5000, 'テストジム', '健康・医療'), mk('05', 5000, 'テストジム', '健康・医療')];
+  let p = fixedCostPlan(txs);
+  assert.deepEqual(p.items.map((x) => x.merchant), ['テスト配信']);
+  const gym = fixedKeyOf(txs.find((t) => t.description === 'テストジム'));
+  p = fixedCostPlan(txs, { [p.items[0].key]: 'exclude', [gym]: 'include' });
+  assert.deepEqual(p.items.map((x) => [x.merchant, x.type]), [['テストジム', 'manual']]);
+  assert.equal(p.excluded.length, 1);
+  const fm = fixedMonthly(txs, p.items);
+  assert.equal(fm.get('2030-03').total, 5000);
+  assert.equal(fm.get('2030-01'), undefined);
+});

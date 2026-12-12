@@ -27,6 +27,7 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  * @property {{mfId: string, ppId: string}[]} links               手動のチャージ対応付け
  * @property {Record<string, 'transfer'|'expense'>} kindOverrides  明細ID → 種別の手動指定（要確認の解消）
  * @property {Record<string, string>} memos                       明細ID → メモ
+ * @property {Record<string, 'include'|'exclude'>} [fixedOverrides]  固定費の手動指定（取引先キー → 含める／外す）
  *
  * @typedef {'expense'|'income'|'transfer'|'refund'|'point'} TxKind
  *
@@ -96,7 +97,7 @@ export const REFUND_WINDOW_DAYS = 120;
 
 /** @returns {UserState} */
 export function emptyUserState() {
-  return { dict: {}, overrides: {}, links: [], kindOverrides: {}, memos: {} };
+  return { dict: {}, overrides: {}, links: [], kindOverrides: {}, memos: {}, fixedOverrides: {} };
 }
 
 /**

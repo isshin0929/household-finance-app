@@ -90,12 +90,13 @@ function signOutDrive() {
 const TABS = /** @type {const} */ ([
   ['', '家計簿', 'pie'],
   ['tx', '入出金', 'list'],
+  ['fixed', '固定費', 'repeat'],
   ['accounts', '口座', 'bank'],
   ['assets', '資産', 'trend'],
   ['more', 'メニュー', 'menu'],
 ]);
 /** メニューから開く画面（タブはメニューを光らせる） */
-const MENU_PAGES = ['paypay', 'calendar', 'budget', 'fixed', 'review', 'data', 'uncat'];
+const MENU_PAGES = ['paypay', 'calendar', 'budget', 'review', 'data', 'uncat'];
 /** 画面の見出し */
 const TITLES = /** @type {Record<string, string>} */ ({
   '': '家計簿', analysis: '家計簿', tx: '入出金', accounts: '口座', assets: '資産', more: 'メニュー',
