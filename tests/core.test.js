@@ -283,3 +283,17 @@ test('期間（週・月・年）のキー・範囲・集計', async () => {
   assert.equal(sum(byYear, 'expense'), sum(byMonth, 'expense'));
   assert.equal(sum(byYear, 'income'), sum(byMonth, 'income'));
 });
+
+test('マネフォ基準（引き落とし日）：チャージ・カード引き落としを支出に戻し、PayPay 明細は使わない', async () => {
+  const { cashBasis, summarizeBy } = await import('../src/core/analytics.js');
+  const L = buildLedger(baseFiles(), emptyUserState());
+  const cb = cashBasis(L.transactions);
+  assert.ok(cb.every((t) => t.source === 'mf'));
+  const mfRows = L.transactions.filter((t) => t.source === 'mf');
+  const rawExpense = mfRows.filter((t) => t.origType === 'expense').reduce((a, t) => a - t.amount, 0);
+  const rawIncome = mfRows.filter((t) => t.origType === 'income').reduce((a, t) => a + t.amount, 0);
+  const sums = [...summarizeBy(cb, 'year').values()];
+  assert.equal(sums.reduce((a, x) => a + x.expense, 0), rawExpense);
+  assert.equal(sums.reduce((a, x) => a + x.income, 0), rawIncome);
+  assert.ok(cb.every((t) => t.category !== '振替'));
+});

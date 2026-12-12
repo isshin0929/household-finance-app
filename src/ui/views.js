@@ -4,7 +4,7 @@ import { h, dialog, download, toast } from './dom.js';
 import { icon } from './icons.js';
 import { barChart, donut, hbars, lineChart, meter } from './charts.js';
 import {
-  assetSeries, budgetUsage, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, filterTx, latestAccounts, monthly, paypayAnalysis, pointSummary,
+  assetSeries, budgetUsage, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, filterTx, latestAccounts, monthly, paypayAnalysis, pointSummary,
 } from '../core/analytics.js';
 import { learnKeyFor } from '../core/categorize.js';
 import { withCategoryEdit } from '../core/ledger.js';
@@ -92,6 +92,8 @@ const SCALES = /** @type {[Scale, string][]} */ ([['week', '週'], ['month', '�
 const PREV_NAME = { week: '前週', month: '前月', year: '前年' };
 /** 最後に選んだスケール（画面を移っても保つ） @type {Scale} */
 let lastScale = 'month';
+/** 収支画面の集計基準（use=使った日、cash=引き落とし日） @type {'use'|'cash'} */
+let lastBasis = 'use';
 /** 最後に見ていた期間 @type {Partial<Record<Scale, string>>} */
 const lastKey = {};
 
@@ -520,7 +522,11 @@ function editTx(ctx, t) {
 function analysis(ctx) {
   if (!ctx.state.files.length) return empty(ctx);
   const P = currentPeriod(ctx);
-  const sums = summarizeBy(ctx.state.ledger.transactions, P.scale);
+  const { params } = ctx.route();
+  const pb = params.get('basis');
+  if (pb === 'use' || pb === 'cash') lastBasis = pb;
+  const cash = lastBasis === 'cash';
+  const sums = summarizeBy(cash ? cashBasis(ctx.state.ledger.transactions) : ctx.state.ledger.transactions, P.scale);
   const cur = sums.get(P.key);
   const prev = sums.get(shiftPeriod(P.scale, P.key, -1));
   const yoyKey = P.scale === 'week' ? shiftPeriod('week', P.key, -52) : P.scale === 'month' ? shiftPeriod('month', P.key, -12) : null;
@@ -531,12 +537,30 @@ function analysis(ctx) {
   const recent = all.slice(Math.max(0, end - count + 1), end + 1);
   const cats = cur ? [...cur.byCategory.entries()].map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value) : [];
   const subs = cur ? [...cur.bySub.entries()].map(([k, value]) => ({ name: k.replace('/', '／'), value, key: k })).sort((a, b) => b.value - a.value) : [];
-  const range = { from: P.from, to: P.to };
+  const range = cash ? { from: P.from, to: P.to, source: 'mf' } : { from: P.from, to: P.to };
+  const setBasis = (/** @type {'use'|'cash'} */ b) => ctx.go('analysis', { scale: P.scale, p: P.key, basis: b });
   const cmp = (/** @type {'income'|'expense'} */ k) => [`${PREV_NAME[P.scale]}比 ${changeText(cur?.[k] ?? 0, prev?.[k])}`, yoyKey ? `前年同${P.scale === 'week' ? '週' : '月'}比 ${changeText(cur?.[k] ?? 0, yoy?.[k])}` : null].filter(Boolean).join(' ／ ');
   return h(
     'div',
     { class: 'stack' },
     periodControl(ctx, 'analysis', P),
+    h(
+      'div',
+      { class: 'basis' },
+      h(
+        'div',
+        { class: 'seg', role: 'group', 'aria-label': '集計の基準' },
+        h('button', { class: cash ? null : 'on', 'aria-pressed': String(!cash), onclick: () => setBasis('use') }, '使った日'),
+        h('button', { class: cash ? 'on' : null, 'aria-pressed': String(cash), onclick: () => setBasis('cash') }, '引き落とし日（マネフォ基準）'),
+      ),
+      h(
+        'p',
+        { class: 'hint' },
+        cash
+          ? 'マネーフォワードと同じ数え方です。カード代は引き落とされた日、PayPay はチャージ・カード引き落としの金額で数えます（店別の内訳は出ません）。'
+          : 'お金を使った日で数えます。PayPay は店ごとの支払いで数え、チャージやカード引き落としは二重にならないよう除きます。',
+      ),
+    ),
     card(
       '',
       h(
@@ -558,7 +582,7 @@ function analysis(ctx) {
           { name: '収入', color: 'var(--series-1)', values: recent.map((x) => sums.get(x)?.income ?? 0) },
           { name: '支出', color: 'var(--series-2)', values: recent.map((x) => sums.get(x)?.expense ?? 0) },
         ],
-        onSelect: (i) => ctx.go('analysis', { scale: P.scale, p: recent[i] }),
+        onSelect: (i) => ctx.go('analysis', { scale: P.scale, p: recent[i], basis: lastBasis }),
       }),
       tableToggle(
         ['期間', '収入', '支出', '収支'],

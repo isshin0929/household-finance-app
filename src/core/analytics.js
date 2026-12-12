@@ -455,3 +455,20 @@ export function periodKeys(scale, first, last) {
   for (let k = first; k <= last && out.length < 2000; k = shiftPeriod(scale, k, 1)) out.push(k);
   return out;
 }
+
+/**
+ * マネーフォワードと同じ基準（口座から出た日）の明細。
+ * マネフォの明細だけを使い、PayPay チャージ・PayPayカード引き落としも
+ * マネフォどおり支出として数える（PayPay の店別明細は使わない）。
+ * @param {Tx[]} txs
+ * @returns {Tx[]}
+ */
+export function cashBasis(txs) {
+  return txs
+    .filter((t) => t.source === 'mf')
+    .map((t) => {
+      const kind = t.origType === 'income' ? 'income' : 'expense';
+      if (t.kind === kind) return t;
+      return { ...t, kind, category: t.raw?.category || t.category, subcategory: t.raw?.subcategory || t.raw?.category || t.subcategory };
+    });
+}
