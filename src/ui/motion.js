@@ -62,71 +62,69 @@ export function enteringBySwipe() {
 }
 
 /**
- * 指についてくる横スワイプ。離したときに十分動いていれば onCommit(dir) を呼ぶ。
- * 端の期間ではゴムのように少しだけ動いて戻る。
+ * 横スワイプで前後の期間へ。指の動きには少しだけ（抵抗をつけて）ついてきて、
+ * 移れる距離まで引くと、上の期間表示が移り先の名前に変わる。離すと新しい期間が短く入ってくる。
+ * 端の期間ではほとんど動かない。
  * @param {HTMLElement} el 指の動きを受け取る要素
- * @param {{move: HTMLElement, canGo: (dir: -1|1) => boolean, peek: (dir: -1|1) => string, onCommit: (dir: -1|1) => void}} o move = 実際に動かす要素（固定表示の期間バーは含めない）
+ * @param {{move: HTMLElement, label: HTMLElement|null, canGo: (dir: -1|1) => boolean, peek: (dir: -1|1) => string, onCommit: (dir: -1|1) => void}} o
+ *   move = 動かす要素（固定表示の期間バーは含めない）、label = 期間名の表示
  */
 export function followSwipe(el, o) {
   el.classList.add('swipeable');
   const mv = o.move;
+  const original = o.label?.textContent ?? '';
+  const TH = 64; // 移ると判断する指の移動量
   /** @type {{x: number, y: number, t: number, lock: ''|'x'|'y'}|null} */
   let st = null;
-  let dx = 0;
-  const peekEl = h('div', { class: 'swipe-peek', 'aria-hidden': 'true' });
+  let mx = 0;
+  /** @type {-1|1|0} */
+  let ready = 0;
   const setX = (/** @type {number} */ x, anim = false) => {
-    mv.style.transition = anim ? 'transform 0.18s ease-out, opacity 0.18s ease-out' : '';
+    mv.style.transition = anim ? 'transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)' : '';
     mv.style.transform = x ? `translateX(${x}px)` : '';
-    mv.style.opacity = x ? String(Math.max(0.35, 1 - Math.abs(x) / window.innerWidth)) : '';
   };
-  const showPeek = (/** @type {-1|1} */ dir, /** @type {number} */ amount) => {
-    if (!peekEl.isConnected) document.body.append(peekEl);
-    peekEl.textContent = dir < 0 ? `‹ ${o.peek(dir)}` : `${o.peek(dir)} ›`;
-    peekEl.className = `swipe-peek ${dir < 0 ? 'left' : 'right'}${amount > 0.99 ? ' ready' : ''}`;
-    peekEl.style.opacity = String(Math.min(1, amount));
+  const setReady = (/** @type {-1|1|0} */ dir) => {
+    if (dir === ready || !o.label) return;
+    ready = dir;
+    o.label.textContent = dir ? o.peek(dir) : original;
+    o.label.classList.toggle('peeking', !!dir);
   };
-  const hidePeek = () => peekEl.remove();
   el.addEventListener('touchstart', (e) => {
     const target = /** @type {Element} */ (e.target);
-    if (e.touches.length !== 1 || target.closest('.table-scroll, input, select, textarea, .sheet')) {
-      st = null;
-      return;
-    }
-    st = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), lock: '' };
-    dx = 0;
+    st = e.touches.length === 1 && !target.closest('.table-scroll, input, select, textarea, .sheet, .period') ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), lock: '' } : null;
+    mx = 0;
   }, { passive: true });
   el.addEventListener('touchmove', (e) => {
     if (!st) return;
-    const mx = e.touches[0].clientX - st.x;
-    const my = e.touches[0].clientY - st.y;
+    const dx = e.touches[0].clientX - st.x;
+    const dy = e.touches[0].clientY - st.y;
     if (!st.lock) {
-      if (Math.abs(mx) < 10 && Math.abs(my) < 10) return;
-      st.lock = Math.abs(mx) > Math.abs(my) * 1.2 ? 'x' : 'y';
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      st.lock = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
     }
     if (st.lock !== 'x') return;
-    const dir = mx > 0 ? -1 : 1;
-    dx = o.canGo(dir) ? mx : mx * 0.25; // 端ではゴムのように
-    setX(dx);
-    if (o.canGo(dir)) showPeek(dir, Math.abs(mx) / 90);
-    else hidePeek();
+    mx = dx;
+    const dir = dx > 0 ? -1 : 1;
+    const can = o.canGo(dir);
+    // 抵抗をつけて最大 56px まで（端の期間では 12px まで）
+    const max = can ? 56 : 12;
+    const d = Math.sign(dx) * max * (1 - Math.exp(-Math.abs(dx) / (max * 2.2)));
+    setX(d);
+    setReady(can && Math.abs(dx) >= TH ? dir : 0);
   }, { passive: true });
   const end = () => {
     if (!st) return;
-    const fast = Date.now() - st.t < 250 && Math.abs(dx) > 40;
+    const fast = Date.now() - st.t < 220 && Math.abs(mx) > 45;
     const locked = st.lock === 'x';
     st = null;
-    hidePeek();
     if (!locked) return;
-    const dir = dx > 0 ? -1 : 1;
-    if ((Math.abs(dx) > 90 || fast) && o.canGo(dir)) {
-      if (reducedMotion()) {
-        setX(0);
-        o.onCommit(dir);
-        return;
-      }
-      setX(-dir * window.innerWidth * 0.6, true);
-      window.setTimeout(() => o.onCommit(dir), 120);
+    const dir = mx > 0 ? -1 : 1;
+    if ((Math.abs(mx) >= TH || fast) && o.canGo(dir)) {
+      mv.style.transition = '';
+      mv.style.transform = '';
+      o.onCommit(dir); // 新しい期間はすぐ描画し、入り方の動きだけで見せる
     } else {
+      setReady(0);
       setX(0, true);
     }
   };

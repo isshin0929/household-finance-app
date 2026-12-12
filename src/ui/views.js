@@ -860,6 +860,7 @@ function analysis(ctx) {
   };
   followSwipe(root, {
     move: body,
+    label: /** @type {HTMLElement|null} */ (root.querySelector('.period-label')),
     canGo,
     peek: (dir) => periodLabel(P.scale, shiftPeriod(P.scale, P.key, dir)),
     onCommit: (dir) => {
