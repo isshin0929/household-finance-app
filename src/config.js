@@ -8,7 +8,7 @@ export const CONFIG = {
    * 公開前提の識別子で、秘密ではない（テストユーザー制限と承認済み JavaScript 生成元の制限で保護する）。
    * 空の場合は「データ」画面で入力した値を使う。
    */
-  googleClientId: '',
+  googleClientId: '560041464843-j71v8rkp0un35ssh33dutktkd67tolmk.apps.googleusercontent.com',
   /** 取り込み元の Drive フォルダ名（フォルダ ID は「データ」画面で指定も可） */
   driveFolderName: '家計データ連携',
   /** 最小権限：読み取りのみ。読むのは上記フォルダ内の mf-*.json / paypay-*.csv だけ */
