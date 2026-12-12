@@ -68,6 +68,11 @@ export function categoryIconName(category) {
   return CATEGORY_ICON[category] ?? 'dots';
 }
 
+/** カテゴリの固定色（CSS 変数。styles.css の --cat-*）。 @param {string} category */
+export function categoryColor(category) {
+  return `var(--cat-${categoryIconName(category)})`;
+}
+
 /** カテゴリのアイコン。 @param {string} category */
 export function categoryIcon(category) {
   return icon(categoryIconName(category));

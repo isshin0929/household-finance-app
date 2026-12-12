@@ -1,7 +1,7 @@
 // @ts-check
 /** 画面群。すべて ctx（状態と操作）を受け取って DOM を返す純粋な描画関数。 */
 import { h, dialog, download, toast } from './dom.js';
-import { categoryIcon, categoryIconName, icon } from './icons.js';
+import { categoryColor, categoryIcon, categoryIconName, icon } from './icons.js';
 import { barChart, donut, hbars, lineChart, meter } from './charts.js';
 import { countUp, enteringBySwipe, followSwipe, pullToRefresh, setEnter, sheet } from './motion.js';
 import {
@@ -762,7 +762,7 @@ function analysis(ctx) {
   const seg = (/** @type {string} */ label, /** @type {[string, string, boolean, () => void][]} */ opts, cls = '') =>
     h('div', { class: `seg ${cls}`, role: 'group', 'aria-label': label }, opts.map(([, text, on, fn]) => h('button', { class: on ? 'on' : null, 'aria-pressed': String(on), onclick: fn }, text)));
   const kind = mode === 'expense' ? 'expense' : 'income';
-  const color = (/** @type {number} */ i) => (i < 7 ? `var(--series-${i + 1})` : 'var(--other)');
+
   /** カテゴリの明細を下からのシートで見せる。 @param {string} category @param {string} [sub] @param {HTMLElement} [row] */
   const openCategory = (category, sub, row) => {
     const list = txs.filter(
@@ -827,7 +827,7 @@ function analysis(ctx) {
             h(
               'div',
               { class: animateDonut ? 'donut-anim' : null },
-              donut({ title: `${P.label}の${mode === 'expense' ? '支出' : '収入'}`, items: cats, legend: false, labels: true, onSelect: (name) => openCategory(name, undefined, /** @type {HTMLElement|undefined} */ (document.querySelector(`.cat-row[data-cat="${CSS.escape(name)}"]`) ?? undefined)) }),
+              donut({ title: `${P.label}の${mode === 'expense' ? '支出' : '収入'}`, items: cats.map((c) => ({ ...c, color: categoryColor(c.name) })), legend: false, labels: true, onSelect: (name) => openCategory(name, undefined, /** @type {HTMLElement|undefined} */ (document.querySelector(`.cat-row[data-cat="${CSS.escape(name)}"]`) ?? undefined)) }),
             ),
             h(
               'div',
@@ -839,7 +839,7 @@ function analysis(ctx) {
             h(
               'ul',
               { class: 'cat-list' },
-              cats.map((c, i) => {
+              cats.map((c) => {
                 const g = target(c.name);
                 return h(
                   'li',
@@ -847,7 +847,7 @@ function analysis(ctx) {
                   h(
                     'a',
                     { class: `cat-row ${g && c.value > g ? 'over' : ''}`, 'data-cat': c.name, ...catLink(c.name, undefined) },
-                    h('span', { class: 'sw', style: { background: color(i) } }),
+                    h('span', { class: 'sw', style: { background: categoryColor(c.name) } }),
                     h('span', { class: 'cat-name' }, c.name, trend(c.value, prevOf(c.name))),
                     h('span', { class: 'pct' }, `${((c.value / total) * 100).toFixed(1)}%`),
                     h('span', { class: 'money' }, formatYen(c.value)),

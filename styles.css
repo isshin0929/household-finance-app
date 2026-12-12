@@ -21,7 +21,7 @@
   --series-6: #a07a3c;
   --series-7: #5e7891;
   --series-8: #c9c7bd;
-  --other: #b9b8b0;
+  --other: #dcd9d0;
   --grid: #d4d3cc;
   --axis: #8a8a82;
   --good: #4d6b57;
@@ -543,23 +543,33 @@ input, select { border-radius: 0; border-color: var(--border); background: var(-
 
 /* 入出金：カテゴリごとのアイコンの色 */
 .tx-glyph { --c: var(--ink); color: #fff; border-color: var(--c); background: var(--c); }
-.tx-glyph.cat-food { --c: #c2470c; }
-.tx-glyph.cat-basket { --c: #2a7466; }
-.tx-glyph.cat-hobby { --c: #7a4fb5; }
-.tx-glyph.cat-social { --c: #b83d72; }
-.tx-glyph.cat-train { --c: #2b67a6; }
-.tx-glyph.cat-shirt { --c: #a64d86; }
-.tx-glyph.cat-medical { --c: #c03737; }
-.tx-glyph.cat-car { --c: #46545f; }
-.tx-glyph.cat-book { --c: #7f651c; }
-.tx-glyph.cat-gift { --c: #9a6f12; }
-.tx-glyph.cat-cash { --c: #557228; }
-.tx-glyph.cat-bolt { --c: #a87700; }
-.tx-glyph.cat-phone { --c: #2a7fa6; }
-.tx-glyph.cat-house { --c: #84532f; }
-.tx-glyph.cat-tax { --c: #5e5e5e; }
-.tx-glyph.cat-shield { --c: #36684a; }
-.tx-glyph.cat-dots, .tx-glyph.cat-question { --c: #6f6f6f; }
+/* カテゴリの色（固定）。円グラフ・一覧の色見本・明細のアイコンで共通に使う */
+:root {
+  --cat-food: #d9532b; --cat-house: #8a5a33; --cat-bolt: #d39a1c; --cat-book: #8f8420; --cat-cash: #5f8f2a;
+  --cat-medical: #2f9e5b; --cat-basket: #1f8a86; --cat-phone: #2a90c8; --cat-train: #2f5fb3; --cat-shield: #3f4a8f;
+  --cat-hobby: #7a4fc4; --cat-shirt: #b04fb6; --cat-social: #d0457f; --cat-gift: #a8323c; --cat-car: #4c5b66;
+  --cat-tax: #8d8d8d; --cat-dots: #b09f7c; --cat-question: #3b3b3b; --cat-income: var(--pos);
+  --cat-transfer: #7a7a7a; --cat-point: #7a7a7a;
+}
+.tx-glyph.cat-food { --c: var(--cat-food); }
+.tx-glyph.cat-house { --c: var(--cat-house); }
+.tx-glyph.cat-bolt { --c: var(--cat-bolt); }
+.tx-glyph.cat-book { --c: var(--cat-book); }
+.tx-glyph.cat-cash { --c: var(--cat-cash); }
+.tx-glyph.cat-medical { --c: var(--cat-medical); }
+.tx-glyph.cat-basket { --c: var(--cat-basket); }
+.tx-glyph.cat-phone { --c: var(--cat-phone); }
+.tx-glyph.cat-train { --c: var(--cat-train); }
+.tx-glyph.cat-shield { --c: var(--cat-shield); }
+.tx-glyph.cat-hobby { --c: var(--cat-hobby); }
+.tx-glyph.cat-shirt { --c: var(--cat-shirt); }
+.tx-glyph.cat-social { --c: var(--cat-social); }
+.tx-glyph.cat-gift { --c: var(--cat-gift); }
+.tx-glyph.cat-car { --c: var(--cat-car); }
+.tx-glyph.cat-tax { --c: var(--cat-tax); }
+.tx-glyph.cat-dots { --c: var(--cat-dots); }
+.tx-glyph.cat-question { --c: var(--cat-question); }
+
 .tx-glyph.kind-income { --c: var(--pos); background: var(--pos); color: #fff; }
 .tx-glyph.kind-transfer, .tx-glyph.kind-point { --c: #7a7a7a; color: var(--c); background: transparent; }
 

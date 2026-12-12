@@ -206,7 +206,7 @@ function roundedBar(x, y, w, hgt, up) {
 /**
  * ドーナツ（構成比）。8色を超える分は「その他」にまとめる。
  * @param {object} o
- * @param {{name: string, value: number}[]} o.items  大きい順
+ * @param {{name: string, value: number, color?: string}[]} o.items  大きい順（color を指定すればその色）
  * @param {string} o.title
  * @param {(name: string) => void} [o.onSelect]
  * @param {boolean} [o.legend]  false で凡例を出さない（別に一覧を出すとき）
@@ -219,7 +219,7 @@ export function donut(o) {
   const restItems = items.slice(MAX);
   const rest = restItems.reduce((a, b) => a + b.value, 0);
   /** @type {{name: string, value: number, color: string, isRest: boolean}[]} */
-  const parts = top.map((p, i) => ({ ...p, color: `var(--series-${(i % 8) + 1})`, isRest: false }));
+  const parts = top.map((p, i) => ({ ...p, color: p.color ?? `var(--series-${(i % 8) + 1})`, isRest: false }));
   if (rest > 0) parts.push({ name: o.labels ? `ほか${restItems.length}件` : 'その他', value: rest, color: 'var(--other)', isRest: true });
   const total = parts.reduce((a, b) => a + b.value, 0);
   const R = o.labels ? 72 : 80;
