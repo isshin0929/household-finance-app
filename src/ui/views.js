@@ -331,7 +331,7 @@ function more(ctx) {
     ['fixed', '固定費', 'repeat', '毎月の固定費・定期支出'],
     ['data', 'データ', 'database', '取り込み・Drive・バックアップ'],
   ];
-  const basis = ctx.state.settings.basis ?? 'cash';
+  const basis = ctx.state.settings.basis ?? 'use';
   const setBasis = (/** @type {'cash'|'use'} */ b) => ctx.saveSettings({ ...ctx.state.settings, basis: b });
   return h(
     'div',
@@ -343,8 +343,8 @@ function more(ctx) {
       h(
         'div',
         { class: 'seg wide', role: 'group', 'aria-label': '集計の基準' },
-        h('button', { class: basis === 'cash' ? 'on' : null, 'aria-pressed': String(basis === 'cash'), onclick: () => setBasis('cash') }, 'マネフォ基準'),
         h('button', { class: basis === 'use' ? 'on' : null, 'aria-pressed': String(basis === 'use'), onclick: () => setBasis('use') }, '使った日'),
+        h('button', { class: basis === 'cash' ? 'on' : null, 'aria-pressed': String(basis === 'cash'), onclick: () => setBasis('cash') }, 'マネフォ基準'),
       ),
       h(
         'p',
@@ -593,7 +593,7 @@ function analysis(ctx) {
   const pm = params.get('mode');
   if (pm === 'expense' || pm === 'income') lastMode = pm;
   if (params.has('sub')) showSubs = params.get('sub') === '1';
-  const cash = (ctx.state.settings.basis ?? 'cash') === 'cash';
+  const cash = (ctx.state.settings.basis ?? 'use') === 'cash';
   const mode = lastMode;
   const txs = cash ? cashBasis(ctx.state.ledger.transactions) : ctx.state.ledger.transactions;
   const sums = summarizeBy(txs, P.scale);

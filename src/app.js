@@ -27,7 +27,7 @@ import * as drive from './drive.js';
  * @property {string} [driveFolderId]   空ならフォルダ名で探す
  * @property {Record<string, string>} [driveSeen]  Drive ファイル ID → 取り込んだ版（md5）
  * @property {string} [driveSyncedAt]
- * @property {'cash'|'use'} [basis]  家計簿の集計基準（既定はマネフォ基準 = cash）
+ * @property {'cash'|'use'} [basis]  家計簿の集計基準（既定は使った日 = use）
  */
 
 /** @type {AppState} */
