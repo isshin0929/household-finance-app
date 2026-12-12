@@ -328,3 +328,16 @@ test('accountGroups: 金融機関を銀行・カード・証券に分ける', as
   const fromBal = accountGroups([{ date: '2030-01-01', fileId: 'x', categories: [{ name: '普通預金', amount: 10, accounts: [{ name: 'B', amount: 10 }] }] }], []);
   assert.equal(fromBal[0].institutions[0].name, 'B');
 });
+
+test('ruleCategory: チェーン名・店名の言葉で分類し、紛らわしいものは先に判定する', async () => {
+  const { ruleCategory } = await import('../src/core/categorize.js');
+  const cat = (/** @type {string} */ m) => { const c = ruleCategory(m); return c ? `${c.category}/${c.subcategory}` : null; };
+  assert.equal(cat('ゲンキー - テスト店'), '食費/食料品');
+  assert.equal(cat('テスト らーめん'), '食費/外食');
+  assert.equal(cat('まんが喫茶テスト'), '趣味・娯楽/その他趣味・娯楽');
+  assert.equal(cat('喫茶テスト'), '食費/カフェ');
+  assert.equal(cat('テスト駐車場'), '自動車/駐車場');
+  assert.equal(cat('ユニクロ'), '衣服・美容/衣服');
+  assert.equal(cat('カルビープラス'), null);
+  assert.equal(cat('B.LEAGUEチケット'), '趣味・娯楽/その他趣味・娯楽');
+});
