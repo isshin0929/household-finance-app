@@ -4,7 +4,7 @@ import { h, dialog, download, toast } from './dom.js';
 import { categoryIcon, icon } from './icons.js';
 import { barChart, donut, hbars, lineChart, meter } from './charts.js';
 import {
-  accountGroups, assetBreakdown, assetSeries, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, filterTx, latestAccounts, monthly, paypayAnalysis, pointSummary,
+  accountChanges, accountGroups, assetBreakdown, assetSeries, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, filterTx, latestAccounts, monthly, paypayAnalysis, pointSummary,
 } from '../core/analytics.js';
 import { learnKeyFor } from '../core/categorize.js';
 import { withCategoryEdit } from '../core/ledger.js';
@@ -250,6 +250,9 @@ function assetTrend(L) {
   if (!last) return [card('資産', h('p', null, '残高データ（mf-*-balances.json）を取り込むと表示されます。'))];
   const ago = monthAgo(series);
   const parts = assetBreakdown(L.balances);
+  const changes = accountChanges(L.balances);
+  const changeDates = [...new Set(changes.map((c) => c.date))];
+  const marks = changeDates.map((d, i) => ({ index: series.findIndex((x) => x.date === d), label: String(i + 1) })).filter((m) => m.index >= 0);
   const total = parts.reduce((s, p) => s + p.value, 0) || 1;
   return [
     h(
@@ -267,7 +270,35 @@ function assetTrend(L) {
               { name: '資産総額', color: 'var(--accent)', values: series.map((x) => x.assets) },
               { name: '純資産', color: 'var(--series-1)', values: series.map((x) => x.net) },
             ],
+            marks,
           })
+        : null,
+      changes.length
+        ? h(
+            'div',
+            { class: 'changes' },
+            h('h3', null, '口座の出現・消失'),
+            h('p', { class: 'hint' }, 'グラフの番号の月に、口座が急に現れた・消えました。マネーフォワードとの連携が付いた・外れた可能性があります（実際の増減とは限りません）。'),
+            h(
+              'ol',
+              { class: 'change-list' },
+              changeDates.map((d, i) =>
+                h(
+                  'li',
+                  null,
+                  h('span', { class: 'change-no' }, String(i + 1)),
+                  h(
+                    'div',
+                    null,
+                    h('div', { class: 'change-date' }, d.replace(/-/g, '/')),
+                    changes
+                      .filter((c) => c.date === d)
+                      .map((c) => h('div', { class: 'change-row' }, h('span', null, `${c.type === 'appeared' ? '出現' : '消失'}：${c.category}／${c.name}`), h('span', { class: 'money' }, formatYen(c.amount)))),
+                  ),
+                ),
+              ),
+            ),
+          )
         : null,
       tableToggle(['日付', '資産総額', '負債', '純資産'], [...series].reverse().map((x) => [x.date, formatYen(x.assets), formatYen(x.liabilities), formatYen(x.net)])),
     ),

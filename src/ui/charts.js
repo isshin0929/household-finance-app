@@ -60,6 +60,7 @@ function swatchLine(color, label) {
  * @param {number} [o.height]
  * @param {number} [o.width]       viewBox の幅（小さくすると文字が相対的に大きくなる）
  * @param {boolean} [o.area]       線の下を塗る
+ * @param {{index: number, label: string}[]} [o.marks]  縦の点線で印を付ける位置（口座の連携の変化など）
  */
 export function lineChart(o) {
   const W = o.width ?? 640;
@@ -99,6 +100,12 @@ export function lineChart(o) {
     sr.values.forEach((v, i) => {
       if (v != null && n <= 40 && (!o.area || i === n - 1)) svg.append(s('circle', { cx: X(i), cy: Y(v), r: o.area ? 4 : 3, class: 'dot', style: { fill: sr.color } }));
     });
+  }
+  for (const m of o.marks ?? []) {
+    const x = X(m.index);
+    svg.append(s('line', { x1: x, x2: x, y1: pad.t, y2: H - pad.b, class: 'mark-line' }));
+    svg.append(s('path', { d: `M${(x - 5).toFixed(1)},${pad.t - 2}L${(x + 5).toFixed(1)},${pad.t - 2}L${x.toFixed(1)},${pad.t + 6}Z`, class: 'mark-head' }));
+    svg.append(s('text', { x: x + 4, y: pad.t + 16, class: 'mark-label' }, m.label));
   }
   const cross = s('line', { y1: pad.t, y2: H - pad.b, class: 'crosshair', visibility: 'hidden' });
   svg.append(cross);

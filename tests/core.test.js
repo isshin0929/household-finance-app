@@ -351,3 +351,18 @@ test('PayPay で個人に送ったお金は「その他／個人への送金」�
   assert.equal(by['テスト太郎'], 'その他/個人への送金');
   assert.equal(by['テスト花子'], '交際費/交際費');
 });
+
+test('残高：住宅ローン・確定拠出年金は除き、口座の急な出現・消失を見つける', async () => {
+  const { accountChanges } = await import('../src/core/analytics.js');
+  const bal = (date, cats) => ({ date, categories: cats.map(([name, accounts]) => ({ name, amount: accounts.reduce((a, [, v]) => a + v, 0), accounts: accounts.map(([n, v]) => ({ name: n, amount: v })) })) });
+  const json = JSON.stringify({ balances: [
+    bal('2030-01-31', [['普通預金', [['A銀行', 1000000]]], ['住宅ローン', [['A銀行', -20000000]]], ['確定拠出年金', [['DC', 5000000]]]]),
+    bal('2030-02-28', [['普通預金', [['A銀行', 1000000]]], ['投資信託', [['B証券', 800000]]]]),
+    bal('2030-03-31', [['普通預金', [['A銀行', 1000000]]], ['投資信託', [['B証券', 900000]]], ['暗号資産', [['C', 5000]]]]),
+    bal('2030-04-30', [['普通預金', [['A銀行', 1000000]]]]),
+  ] });
+  const L = buildLedger([{ id: 'b', name: 'mf-balances-test.json', text: json, importedAt: '', seq: 0 }], emptyUserState());
+  assert.deepEqual(L.balances[0].categories.map((c) => c.name), ['普通預金']);
+  const ch = accountChanges(L.balances);
+  assert.deepEqual(ch.map((c) => [c.date, c.type, c.name]), [['2030-02-28', 'appeared', 'B証券'], ['2030-04-30', 'disappeared', 'B証券']]);
+});

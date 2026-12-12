@@ -211,6 +211,12 @@ function shortHash(key) {
 }
 
 /**
+ * 資産・残高の表示から除く分類（本人の決定）。
+ * 住宅ローン・確定拠出年金はマネーフォワードとの連携が途中で外れ、推移が実態と合わないため。
+ */
+export const EXCLUDED_ASSET_CATEGORIES = ['住宅ローン', '確定拠出年金'];
+
+/**
  * 台帳を構築する。
  * @param {StoredFile[]} storedFiles
  * @param {UserState} user
@@ -243,9 +249,9 @@ export function buildLedger(storedFiles, user) {
           let m = monthOf(ds[0]);
           for (; m <= monthOf(ds[ds.length - 1]); m = addMonths(m, 1)) paypayMonths.add(m);
         }
-      } else if (p.kind === 'mf-balances') for (const b of p.records) balanceByDate.set(b.date, { ...b, fileId: f.id });
+      } else if (p.kind === 'mf-balances') for (const b of p.records) balanceByDate.set(b.date, { ...b, categories: b.categories.filter((c) => !EXCLUDED_ASSET_CATEGORIES.includes(c.name)), fileId: f.id });
       else if (p.kind === 'mf-summaries') for (const s of p.records) summaryByMonth.set(s.month, s);
-      else if (p.kind === 'mf-holdings') holdings = p.records;
+      else if (p.kind === 'mf-holdings') holdings = p.records.filter((x) => !EXCLUDED_ASSET_CATEGORIES.includes(String(/** @type {any} */ (x).asset_category ?? '')));
     } catch (e) {
       fileInfo.push({ file: f, kind: 'error', count: 0, error: e instanceof Error ? e.message : String(e) });
     }

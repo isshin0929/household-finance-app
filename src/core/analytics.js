@@ -572,3 +572,40 @@ export function assetBreakdown(balances) {
     .filter((c) => c.value > 0)
     .sort((a, b) => b.value - a.value);
 }
+
+/**
+ * 残高スナップショットの間で、急に現れた・消えた口座を探す（連携の付け外しの目印）。
+ * 同じ分類・同じ名前の口座はまとめて比べる。小さな口座は無視する。
+ * @param {Ledger['balances']} balances 日付昇順
+ * @param {{minAmount?: number, minShare?: number}} [opt]
+ * @returns {{date: string, prevDate: string, type: 'appeared'|'disappeared', category: string, name: string, amount: number}[]}
+ */
+export function accountChanges(balances, opt = {}) {
+  const minAmount = opt.minAmount ?? 300000;
+  const minShare = opt.minShare ?? 0.1;
+  const snap = (/** @type {Ledger['balances'][number]} */ b) => {
+    /** @type {Map<string, {category: string, name: string, amount: number}>} */
+    const m = new Map();
+    let assets = 0;
+    for (const c of b.categories) {
+      for (const a of c.accounts ?? []) {
+        const k = `${c.name}|${a.name}`;
+        const cur = m.get(k) ?? { category: c.name, name: a.name, amount: 0 };
+        cur.amount += a.amount;
+        m.set(k, cur);
+        if (a.amount > 0) assets += a.amount;
+      }
+    }
+    return { m, assets };
+  };
+  /** @type {ReturnType<typeof accountChanges>} */
+  const out = [];
+  for (let i = 1; i < balances.length; i++) {
+    const p = snap(balances[i - 1]);
+    const c = snap(balances[i]);
+    const limit = Math.max(minAmount, minShare * Math.max(p.assets, c.assets));
+    for (const [k, v] of p.m) if (!c.m.has(k) && Math.abs(v.amount) >= limit) out.push({ date: balances[i].date, prevDate: balances[i - 1].date, type: 'disappeared', ...v });
+    for (const [k, v] of c.m) if (!p.m.has(k) && Math.abs(v.amount) >= limit) out.push({ date: balances[i].date, prevDate: balances[i - 1].date, type: 'appeared', ...v });
+  }
+  return out;
+}
