@@ -88,7 +88,7 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  */
 
 export const RTK_PATTERN = /RTK\s*ペイペイ/i;
-export const PAYPAY_CARD_PATTERN = /PAYPAYカ[-ー‐]?ド/i;
+export const PAYPAY_CARD_PATTERN = /(PAYPAY|ペイペイ)\s*カ[-ー‐－]?ド/i;
 /** 銀行振替日と PayPay チャージ日の許容差（日）。 */
 export const CHARGE_WINDOW = { before: 1, after: 3 };
 /** 返金を元の支払いに紐付ける探索範囲（日）。 */

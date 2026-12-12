@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseCsv, toCsv, csvCell } from '../src/core/csv.js';
 import { parseFile, splitPaymentMethod } from '../src/core/parse.js';
-import { buildLedger, emptyUserState, mergeMultiset, withCategoryEdit } from '../src/core/ledger.js';
+import { buildLedger, emptyUserState, mergeMultiset, withCategoryEdit, PAYPAY_CARD_PATTERN } from '../src/core/ledger.js';
 import { learnKeyFor } from '../src/core/categorize.js';
 import { assetSeries, budgetUsage, detectFixedCosts, detectRecurring, monthly, paypayAnalysis, pointSummary } from '../src/core/analytics.js';
 import { MF_BALANCES, MF_DAILY, MF_DEC, PAYPAY_CSV } from './fixtures/dummy.js';
@@ -141,6 +141,17 @@ test('PayPayカード: 利用月の CSV がなければ、引き落とし額を�
   assert.equal(months.get('2030-02').expense, 45000); // 引き落とし額
   assert.equal(months.get('2030-03'), undefined);
   assert.ok(!L.reviews.some((r) => r.txId === mar.id));
+});
+
+test('PayPayカード: 旧表記「ペイペイカ-ド」も引き落としとして判定する', () => {
+  for (const d of ['口座振替 ペイペイカ-ド', '口座振替 PAYPAYカ-ド', 'ペイペイカード']) assert.ok(PAYPAY_CARD_PATTERN.test(d), d);
+  assert.ok(!PAYPAY_CARD_PATTERN.test('RTK ペイペイ'));
+  const mf = { transactions: [
+    { account: { name: 'サンプル銀行' }, amount: 31000, category: '食費', date: '2030-02-27', description: '口座振替 ペイペイカ-ド', subcategory: '食料品', type: 'expense' },
+  ] };
+  const L = buildLedger([file('mf.json', mf), file('pp.csv', PAYPAY_CSV)], emptyUserState());
+  const card = L.transactions.find((t) => t.amount === -31000);
+  assert.equal(card.kind, 'transfer');
 });
 
 test('ポイント: 獲得・失効は収支に含めず、ポイント払い分は支出に含める', () => {
