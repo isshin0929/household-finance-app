@@ -262,3 +262,24 @@ test('Drive 取り込み：対象ファイル名と版の判定', async () => {
   assert.equal(fileVersion({ id: 'a', name: 'x', md5Checksum: 'abc', modifiedTime: 't' }), 'abc');
   assert.equal(fileVersion({ id: 'a', name: 'x', modifiedTime: 't' }), 't');
 });
+
+test('期間（週・月・年）のキー・範囲・集計', async () => {
+  const { periodKeyOf, periodRange, shiftPeriod, periodLabel, summarizeBy, periodKeys } = await import('../src/core/analytics.js');
+  assert.equal(periodKeyOf('week', '2030-01-09'), '2030-01-07'); // 水曜 → 月曜
+  assert.equal(periodKeyOf('week', '2030-01-06'), '2029-12-31'); // 日曜 → 前の月曜
+  assert.equal(periodKeyOf('month', '2030-01-09'), '2030-01');
+  assert.equal(periodKeyOf('year', '2030-01-09'), '2030');
+  assert.deepEqual(periodRange('month', '2030-02'), { from: '2030-02-01', to: '2030-02-28' });
+  assert.deepEqual(periodRange('week', '2029-12-31'), { from: '2029-12-31', to: '2030-01-06' });
+  assert.equal(shiftPeriod('week', '2029-12-31', 1), '2030-01-07');
+  assert.equal(shiftPeriod('month', '2030-01', -1), '2029-12');
+  assert.equal(shiftPeriod('year', '2030', 1), '2031');
+  assert.equal(periodLabel('week', '2029-12-31'), '12/31〜1/6');
+  assert.deepEqual(periodKeys('month', '2029-11', '2030-02'), ['2029-11', '2029-12', '2030-01', '2030-02']);
+  const L = buildLedger(baseFiles(), emptyUserState());
+  const byYear = summarizeBy(L.transactions, 'year');
+  const byMonth = summarizeBy(L.transactions, 'month');
+  const sum = (/** @type {Map<string, any>} */ m, /** @type {string} */ k) => [...m.values()].reduce((a, x) => a + x[k], 0);
+  assert.equal(sum(byYear, 'expense'), sum(byMonth, 'expense'));
+  assert.equal(sum(byYear, 'income'), sum(byMonth, 'income'));
+});

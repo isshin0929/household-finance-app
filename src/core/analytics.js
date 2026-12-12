@@ -76,29 +76,7 @@ export function filterTx(txs, f) {
  * @returns {Map<string, MonthSummary>}
  */
 export function monthly(txs) {
-  /** @type {Map<string, MonthSummary>} */
-  const out = new Map();
-  for (const t of txs) {
-    if (!isCashflow(t)) continue;
-    const m = monthOf(t.date);
-    let s = out.get(m);
-    if (!s) {
-      s = { month: m, income: 0, expense: 0, net: 0, byCategory: new Map(), bySub: new Map(), incomeByCategory: new Map() };
-      out.set(m, s);
-    }
-    const e = expenseOf(t);
-    const i = incomeOf(t);
-    s.expense += e;
-    s.income += i;
-    if (e) {
-      s.byCategory.set(t.category, (s.byCategory.get(t.category) ?? 0) + e);
-      const sk = `${t.category}/${t.subcategory}`;
-      s.bySub.set(sk, (s.bySub.get(sk) ?? 0) + e);
-    }
-    if (i) s.incomeByCategory.set(t.subcategory || t.category, (s.incomeByCategory.get(t.subcategory || t.category) ?? 0) + i);
-  }
-  for (const s of out.values()) s.net = s.income - s.expense;
-  return new Map([...out.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+  return summarizeBy(txs, 'month');
 }
 
 /**
@@ -383,4 +361,97 @@ export function latestAccounts(balances) {
     date: last.date,
     categories: last.categories.map((c) => ({ name: c.name, amount: c.amount, accounts: [...(c.accounts ?? [])].sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount)) })),
   };
+}
+
+// ======================= 期間（週・月・年） =======================
+/** @typedef {'week'|'month'|'year'} Scale */
+
+/** @param {string} d YYYY-MM-DD @param {number} n */
+function addDays(d, n) {
+  const t = new Date(`${d}T00:00:00Z`);
+  t.setUTCDate(t.getUTCDate() + n);
+  return t.toISOString().slice(0, 10);
+}
+
+/**
+ * 日付が属する期間のキー（週=その週の月曜日 YYYY-MM-DD、月=YYYY-MM、年=YYYY）。
+ * @param {Scale} scale @param {string} date YYYY-MM-DD
+ */
+export function periodKeyOf(scale, date) {
+  if (scale === 'year') return date.slice(0, 4);
+  if (scale === 'month') return date.slice(0, 7);
+  const wd = (new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7; // 月曜=0
+  return addDays(date, -wd);
+}
+
+/** 期間の初日・末日。 @param {Scale} scale @param {string} key */
+export function periodRange(scale, key) {
+  if (scale === 'year') return { from: `${key}-01-01`, to: `${key}-12-31` };
+  if (scale === 'month') {
+    const [y, m] = key.split('-').map(Number);
+    return { from: `${key}-01`, to: `${key}-${String(new Date(Date.UTC(y, m, 0)).getUTCDate()).padStart(2, '0')}` };
+  }
+  return { from: key, to: addDays(key, 6) };
+}
+
+/** n 期間ずらしたキー。 @param {Scale} scale @param {string} key @param {number} n */
+export function shiftPeriod(scale, key, n) {
+  if (scale === 'year') return String(Number(key) + n);
+  if (scale === 'month') return addMonths(key, n);
+  return addDays(key, 7 * n);
+}
+
+/** 画面表示用の期間名。 @param {Scale} scale @param {string} key */
+export function periodLabel(scale, key) {
+  if (scale === 'year') return `${key}年`;
+  if (scale === 'month') return `${key.slice(0, 4)}年${Number(key.slice(5))}月`;
+  const { to } = periodRange(scale, key);
+  const md = (/** @type {string} */ d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+  return `${md(key)}〜${md(to)}`;
+}
+
+/** グラフの軸用の短い期間名。 @param {Scale} scale @param {string} key */
+export function periodShortLabel(scale, key) {
+  if (scale === 'year') return key;
+  if (scale === 'month') return `${Number(key.slice(5))}月`;
+  return `${Number(key.slice(5, 7))}/${Number(key.slice(8, 10))}`;
+}
+
+/**
+ * 期間ごとの収支（月別集計と同じ形）。
+ * @param {Tx[]} txs
+ * @param {Scale} scale
+ * @returns {Map<string, MonthSummary>} キーの昇順
+ */
+export function summarizeBy(txs, scale) {
+  /** @type {Map<string, MonthSummary>} */
+  const out = new Map();
+  for (const t of txs) {
+    if (!isCashflow(t)) continue;
+    const k = periodKeyOf(scale, t.date);
+    let s = out.get(k);
+    if (!s) {
+      s = { month: k, income: 0, expense: 0, net: 0, byCategory: new Map(), bySub: new Map(), incomeByCategory: new Map() };
+      out.set(k, s);
+    }
+    const e = expenseOf(t);
+    const i = incomeOf(t);
+    s.expense += e;
+    s.income += i;
+    if (e) {
+      s.byCategory.set(t.category, (s.byCategory.get(t.category) ?? 0) + e);
+      const sk = `${t.category}/${t.subcategory}`;
+      s.bySub.set(sk, (s.bySub.get(sk) ?? 0) + e);
+    }
+    if (i) s.incomeByCategory.set(t.subcategory || t.category, (s.incomeByCategory.get(t.subcategory || t.category) ?? 0) + i);
+  }
+  for (const s of out.values()) s.net = s.income - s.expense;
+  return new Map([...out.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)));
+}
+
+/** 最初から最後までの期間キー一覧（データのない期間も含む）。 @param {Scale} scale @param {string} first @param {string} last */
+export function periodKeys(scale, first, last) {
+  const out = [];
+  for (let k = first; k <= last && out.length < 2000; k = shiftPeriod(scale, k, 1)) out.push(k);
+  return out;
 }

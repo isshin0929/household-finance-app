@@ -59,6 +59,7 @@ function swatchLine(color, label) {
  * @param {string} o.title          スクリーンリーダー向け
  * @param {number} [o.height]
  * @param {number} [o.width]       viewBox の幅（小さくすると文字が相対的に大きくなる）
+ * @param {boolean} [o.area]       線の下を塗る
  */
 export function lineChart(o) {
   const W = o.width ?? 640;
@@ -86,9 +87,17 @@ export function lineChart(o) {
       if (v == null) return;
       d += `${d ? 'L' : 'M'}${X(i).toFixed(1)},${Y(v).toFixed(1)}`;
     });
+    if (o.area && d) {
+      const id = `g${Math.random().toString(36).slice(2, 9)}`;
+      svg.append(
+        s('defs', null, s('linearGradient', { id, x1: '0', y1: '0', x2: '0', y2: '1' }, s('stop', { offset: '0', style: { stopColor: sr.color, stopOpacity: '0.28' } }), s('stop', { offset: '1', style: { stopColor: sr.color, stopOpacity: '0' } }))),
+      );
+      const xs = sr.values.map((v, i) => (v == null ? null : X(i))).filter((x) => x != null);
+      svg.append(s('path', { d: `${d}L${Number(xs[xs.length - 1]).toFixed(1)},${Y(y0).toFixed(1)}L${Number(xs[0]).toFixed(1)},${Y(y0).toFixed(1)}Z`, class: 'area', style: { fill: `url(#${id})` } }));
+    }
     svg.append(s('path', { d, class: 'line', style: { stroke: sr.color } }));
     sr.values.forEach((v, i) => {
-      if (v != null && n <= 40) svg.append(s('circle', { cx: X(i), cy: Y(v), r: 3, class: 'dot', style: { fill: sr.color } }));
+      if (v != null && n <= 40 && (!o.area || i === n - 1)) svg.append(s('circle', { cx: X(i), cy: Y(v), r: o.area ? 4 : 3, class: 'dot', style: { fill: sr.color } }));
     });
   }
   const cross = s('line', { y1: pad.t, y2: H - pad.b, class: 'crosshair', visibility: 'hidden' });
@@ -132,9 +141,10 @@ export function legend(items) {
  * @param {string} o.title
  * @param {number} [o.height]
  * @param {(i: number) => void} [o.onSelect]
+ * @param {number} [o.width]
  */
 export function barChart(o) {
-  const W = 640;
+  const W = o.width ?? 640;
   const H = o.height ?? 240;
   const pad = { l: 52, r: 8, t: 12, b: 28 };
   const all = o.series.flatMap((x) => x.values);
@@ -154,7 +164,8 @@ export function barChart(o) {
   const wrap = h('div', { class: 'chart-wrap' }, svg);
   const { tip, show, hide } = tooltipLayer();
   wrap.append(tip);
-  const every = Math.max(1, Math.ceil(n / 12));
+  const fit = Math.max(1, Math.floor((W - pad.l - pad.r) / (Math.max(...o.labels.map((l) => l.length)) * 7 + 10)));
+  const every = Math.max(1, Math.ceil(n / fit));
   o.labels.forEach((l, i) => {
     const groupW = barW * o.series.length + gap * (o.series.length - 1);
     const gx = pad.l + band * i + (band - groupW) / 2;
