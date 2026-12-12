@@ -562,3 +562,31 @@ input, select { border-radius: 0; border-color: var(--border); background: var(-
 .tx-glyph.cat-dots, .tx-glyph.cat-question { --c: #6f6f6f; }
 .tx-glyph.kind-income { --c: var(--pos); background: var(--pos); color: #fff; }
 .tx-glyph.kind-transfer, .tx-glyph.kind-point { --c: #7a7a7a; color: var(--c); background: transparent; }
+
+/* ---- 期間の固定表示（家計簿をスクロールしても見ている期間がわかる） ---- */
+.period.sticky {
+  position: sticky; top: var(--header-h, 56px); z-index: 4;
+  background: var(--bg); border-bottom: 1px solid var(--line, #c9c9c9);
+  margin: -8px -16px 0; padding: 4px 16px;
+}
+
+/* ---- 目標金額 ---- */
+:root { --over: #c62828; }
+.cat-row .goal { grid-column: 1 / -1; margin-top: -10px; padding-bottom: 4px; text-align: right; font-size: 0.78em; color: var(--text-secondary); font-family: var(--mono); }
+.cat-row.over .money, .cat-row.over .cat-name { color: var(--over); }
+.cat-row.over .goal { color: var(--over); font-weight: 700; }
+.cat-row.over { background: color-mix(in srgb, var(--over) 7%, transparent); }
+.goal-link { font-size: 0.85em; margin-left: auto; margin-right: 12px; }
+.budget-list li.over .hbar-head, .budget-list li.over .hbar-sub { color: var(--over); font-weight: 700; }
+.goal-form { display: grid; gap: 10px; }
+.goal-group { border-bottom: 1px dashed var(--line, #c9c9c9); padding-bottom: 8px; }
+.goal-form label { display: grid; grid-template-columns: 1fr 9em; align-items: center; gap: 8px; font-size: 0.9em; }
+.goal-main span { font-weight: 700; }
+.goal-subs { margin: 6px 0 0 12px; }
+.goal-subs summary { font-size: 0.82em; color: var(--text-secondary); cursor: pointer; padding: 4px 0; }
+.goal-subs label { margin-top: 6px; color: var(--text-secondary); }
+.goal-form .actions { position: sticky; bottom: 70px; background: var(--bg); padding: 6px 0; }
+.period.sticky { flex-wrap: nowrap; padding-top: 2px; padding-bottom: 2px; }
+.period.sticky .seg button { min-height: 36px; padding: 0 12px; }
+.period.sticky .period-nav .icon-btn { width: 40px; height: 40px; }
+.cat-head .goal-link, .cat-head .switch, .cat-head > span { white-space: nowrap; }

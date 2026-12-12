@@ -119,19 +119,35 @@ export function daily(txs, month) {
   return out;
 }
 
+/** 中分類の目標キーの区切り（大分類のみのキーはカテゴリ名そのまま）。 */
+export const BUDGET_SEP = '::';
+/** 目標（月予算）のキー。 @param {string} category @param {string} [sub] */
+export function budgetKey(category, sub) {
+  return sub ? `${category}${BUDGET_SEP}${sub}` : category;
+}
+/** @param {string} key */
+export function parseBudgetKey(key) {
+  const i = key.indexOf(BUDGET_SEP);
+  return i < 0 ? { category: key, sub: '' } : { category: key.slice(0, i), sub: key.slice(i + BUDGET_SEP.length) };
+}
+
 /**
- * 予算の消化率。
- * @param {Map<string, MonthSummary>} months
- * @param {string} month
- * @param {Record<string, number>} budgets 大項目 → 月予算
+ * 目標（月予算）の消化。大分類・中分類どちらのキーにも対応する。
+ * @param {Tx[]} txs
+ * @param {{from: string, to: string}} range 集計期間
+ * @param {Record<string, number>} budgets 月あたりの目標（キーは budgetKey）
+ * @param {number} [factor] 期間の月数（年なら 12）
  */
-export function budgetUsage(months, month, budgets) {
-  const s = months.get(month);
+export function budgetUsage(txs, range, budgets, factor = 1) {
+  const cats = categoryBreakdown(txs, range, 'expense');
   return Object.entries(budgets)
     .filter(([, b]) => b > 0)
-    .map(([category, budget]) => {
-      const spent = s?.byCategory.get(category) ?? 0;
-      return { category, budget, spent, rate: spent / budget, remaining: budget - spent };
+    .map(([key, monthlyBudget]) => {
+      const { category, sub } = parseBudgetKey(key);
+      const c = cats.find((x) => x.name === category);
+      const spent = (sub ? c?.subs.find((x) => x.name === sub)?.value : c?.value) ?? 0;
+      const budget = monthlyBudget * factor;
+      return { key, category, sub, budget, spent, rate: spent / budget, remaining: budget - spent };
     })
     .sort((a, b) => b.rate - a.rate);
 }

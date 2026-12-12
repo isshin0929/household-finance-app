@@ -96,7 +96,7 @@ const MENU_PAGES = ['paypay', 'calendar', 'budget', 'fixed', 'review', 'data'];
 /** 画面の見出し */
 const TITLES = /** @type {Record<string, string>} */ ({
   '': '家計簿', analysis: '家計簿', tx: '入出金', accounts: '口座', assets: '資産', more: 'メニュー',
-  paypay: 'PayPay', calendar: 'カレンダー', budget: '予算', fixed: '固定費', review: '要確認', data: 'データ',
+  paypay: 'PayPay', calendar: 'カレンダー', budget: '目標', fixed: '固定費', review: '要確認', data: 'データ',
 });
 
 function rebuild() {
@@ -344,6 +344,13 @@ async function main() {
     }, 150);
   }, { passive: true });
   window.addEventListener('hashchange', render);
+  // 期間の表示をヘッダーの直下に固定するため、ヘッダーの高さを CSS 変数に渡す
+  const header = document.querySelector('.app-header');
+  if (header) {
+    const setH = () => document.documentElement.style.setProperty('--header-h', `${Math.round(header.getBoundingClientRect().height)}px`);
+    setH();
+    new ResizeObserver(setH).observe(header);
+  }
   setupDrop();
   try {
     await navigator.storage?.persist?.(); // 端末のストレージ逼迫時に自動削除されにくくする

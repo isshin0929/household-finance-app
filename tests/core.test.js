@@ -4,7 +4,7 @@ import { parseCsv, toCsv, csvCell } from '../src/core/csv.js';
 import { parseFile, splitPaymentMethod } from '../src/core/parse.js';
 import { buildLedger, emptyUserState, mergeMultiset, withCategoryEdit, PAYPAY_CARD_PATTERN } from '../src/core/ledger.js';
 import { learnKeyFor } from '../src/core/categorize.js';
-import { assetSeries, budgetUsage, detectFixedCosts, detectRecurring, monthly, paypayAnalysis, pointSummary } from '../src/core/analytics.js';
+import { assetSeries, budgetKey, budgetUsage, categoryBreakdown, parseBudgetKey, detectFixedCosts, detectRecurring, monthly, paypayAnalysis, pointSummary } from '../src/core/analytics.js';
 import { MF_BALANCES, MF_DAILY, MF_DEC, PAYPAY_CSV } from './fixtures/dummy.js';
 
 let seq = 0;
@@ -227,9 +227,15 @@ test('資産推移・予算・固定費', () => {
   const s = assetSeries(L.balances);
   assert.deepEqual(s.map((x) => x.net), [480000, 575000]);
   const months = monthly(L.transactions);
-  const b = budgetUsage(months, '2030-02', { 交通費: 2000 });
+  const feb = { from: '2030-02-01', to: '2030-02-28' };
+  const b = budgetUsage(L.transactions, feb, { 交通費: 2000 });
   assert.equal(b[0].spent, 2400);
   assert.ok(b[0].rate > 1);
+  const sub = budgetUsage(L.transactions, feb, { [budgetKey('交通費', categoryBreakdown(L.transactions, feb, 'expense').find((c) => c.name === '交通費').subs[0].name)]: 3000 }, 12);
+  assert.equal(sub[0].budget, 36000);
+  assert.ok(sub[0].spent > 0 && sub[0].spent <= 2400);
+  assert.deepEqual(parseBudgetKey('食費::外食'), { category: '食費', sub: '外食' });
+  assert.deepEqual(parseBudgetKey('食費'), { category: '食費', sub: '' });
 
   const mk = (m, amount, desc = 'テスト動画配信') => ({ id: `${m}-${desc}`, source: 'mf', date: `2030-${m}-05`, amount: -amount, description: desc, merchant: desc, account: 'カード', category: '通信費', subcategory: '情報サービス', categorySource: 'mf', kind: 'expense', origType: 'expense', fileId: 'x', raw: {} });
   const txs = ['01', '02', '03', '04', '05'].map((m) => mk(m, 990)).concat([mk('02', 5000, 'たまたま'), mk('03', 300, 'たまたま')]);

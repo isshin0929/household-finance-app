@@ -4,7 +4,7 @@ import { h, dialog, download, toast } from './dom.js';
 import { categoryIcon, categoryIconName, icon } from './icons.js';
 import { barChart, donut, hbars, lineChart, meter } from './charts.js';
 import {
-  accountChanges, accountGroups, assetBreakdown, assetSeries, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, filterTx, latestAccounts, monthly, paypayAnalysis, pointSummary,
+  accountChanges, accountGroups, assetBreakdown, assetSeries, budgetKey, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, filterTx, latestAccounts, monthly, paypayAnalysis, pointSummary,
 } from '../core/analytics.js';
 import { learnKeyFor } from '../core/categorize.js';
 import { withCategoryEdit } from '../core/ledger.js';
@@ -122,7 +122,7 @@ function periodControl(ctx, path, P) {
   const go = (/** @type {Scale} */ scale, /** @type {string} */ key) => ctx.go(path, { scale, p: key });
   return h(
     'div',
-    { class: 'period' },
+    { class: 'period sticky' },
     h(
       'div',
       { class: 'seg', role: 'group', 'aria-label': '集計の単位' },
@@ -135,9 +135,9 @@ function periodControl(ctx, path, P) {
       : h(
       'div',
       { class: 'period-nav' },
-      h('button', { class: 'icon-btn', 'aria-label': `${PREV_NAME[P.scale]}へ`, disabled: P.key <= P.first, onclick: () => go(P.scale, shiftPeriod(P.scale, P.key, -1)) }, icon('chevronLeft')),
+      h('button', { class: 'icon-btn', 'aria-label': `${PREV_NAME[P.scale]}へ`, disabled: P.key <= P.first, onclick: () => { rememberVisibleCategory(); go(P.scale, shiftPeriod(P.scale, P.key, -1)); } }, icon('chevronLeft')),
       h('span', { class: 'period-label', 'aria-live': 'polite' }, P.label),
-      h('button', { class: 'icon-btn', 'aria-label': '次へ', disabled: P.key >= P.last, onclick: () => go(P.scale, shiftPeriod(P.scale, P.key, 1)) }, icon('chevron')),
+      h('button', { class: 'icon-btn', 'aria-label': '次へ', disabled: P.key >= P.last, onclick: () => { rememberVisibleCategory(); go(P.scale, shiftPeriod(P.scale, P.key, 1)); } }, icon('chevron')),
     ),
   );
 }
@@ -361,7 +361,7 @@ function more(ctx) {
     ['review', '要確認', 'alert', n ? `${n}件` : 'なし'],
     ['paypay', 'PayPay', 'card', '店別ランキング・支払い方法・カード照合'],
     ['calendar', 'カレンダー', 'calendar', '日別の収入・支出'],
-    ['budget', '予算', 'target', 'カテゴリ別の月予算'],
+    ['budget', '目標', 'target', '大分類・中分類ごとの月の目標金額'],
     ['fixed', '固定費', 'repeat', '毎月の固定費・定期支出'],
     ['data', 'データ', 'database', '取り込み・Drive・バックアップ'],
   ];
@@ -622,6 +622,51 @@ let lastMode = 'expense';
 /** 中項目まで表示するか */
 let showSubs = true;
 
+/**
+ * 期間を切り替えたとき、見ていたカテゴリを同じ画面位置に保つための記録。
+ * @type {{key: string, top: number, parentTop: number|null} | null}
+ */
+let keepCat = null;
+
+/** いま画面上部に見えているカテゴリ行を覚える。 */
+function rememberVisibleCategory() {
+  keepCat = null;
+  const bar = document.querySelector('.period.sticky');
+  const limit = bar ? bar.getBoundingClientRect().bottom : 0;
+  for (const el of document.querySelectorAll('.cat-row[data-cat]')) {
+    const r = el.getBoundingClientRect();
+    if (r.bottom > limit + 4) {
+      if (r.top >= window.innerHeight) return;
+      const key = /** @type {string} */ (/** @type {HTMLElement} */ (el).dataset.cat);
+      const parent = document.querySelector(`.cat-row[data-cat="${CSS.escape(key.split('::')[0])}"]`);
+      keepCat = { key, top: r.top, parentTop: parent ? parent.getBoundingClientRect().top : null };
+      return;
+    }
+  }
+}
+
+/** 描画後、覚えたカテゴリ行（なければその大分類）を同じ位置へスクロールする。 */
+function restoreVisibleCategory() {
+  const k = keepCat;
+  keepCat = null;
+  if (!k) return;
+  requestAnimationFrame(() => {
+    const rows = /** @type {HTMLElement[]} */ ([...document.querySelectorAll('.cat-row[data-cat]')]);
+    const parent = k.key.split('::')[0];
+    const same = rows.find((x) => x.dataset.cat === k.key);
+    const up = rows.find((x) => x.dataset.cat === parent);
+    // 同じ中分類がなければ、その大分類を元の大分類の位置へ
+    const el = same ?? up;
+    if (!el) return;
+    const y = window.scrollY + el.getBoundingClientRect().top - (same ? k.top : k.parentTop ?? k.top);
+    // 下端近くのカテゴリでも同じ位置に置けるよう、足りない分だけ下に余白を足す
+    const lack = y - (document.documentElement.scrollHeight - window.innerHeight);
+    const root = /** @type {HTMLElement|null} */ (el.closest('.stack'));
+    if (lack > 0 && root) root.style.paddingBottom = `${Math.ceil(lack)}px`;
+    window.scrollTo(0, y);
+  });
+}
+
 /** @param {Ctx} ctx */
 function analysis(ctx) {
   if (!ctx.state.files.length) return empty(ctx);
@@ -645,6 +690,15 @@ function analysis(ctx) {
   const recent = tAll.slice(Math.max(0, end - (trendScale === 'month' ? 12 : 100)), end + 1);
   const cats = categoryBreakdown(txs, P, mode);
   const total = cats.reduce((s, c) => s + c.value, 0);
+  // 目標（月予算）：月はそのまま、年は12倍。全期間と収入では出さない
+  const factor = P.scale === 'month' ? 1 : P.scale === 'year' ? 12 : 0;
+  const budgets = ctx.state.budgets;
+  const target = (/** @type {string} */ key) => (mode === 'expense' && factor && budgets[key] > 0 ? budgets[key] * factor : 0);
+  /** 目標との比較の表示。 @param {number} value @param {number} goal */
+  const goalLine = (value, goal) =>
+    goal
+      ? h('span', { class: `goal ${value > goal ? 'over' : ''}` }, value > goal ? `目標 ${formatYen(goal)}・${formatYen(value - goal)} 超過` : `目標 ${formatYen(goal)}・残り ${formatYen(goal - value)}`)
+      : null;
   /** @type {Record<string, string>} */
   const range = cash ? { from: P.from, to: P.to, source: 'mf' } : { from: P.from, to: P.to };
   const nav = (/** @type {Record<string, string>} */ q) => ctx.go('', { scale: P.scale, p: P.key, ...q });
@@ -683,6 +737,7 @@ function analysis(ctx) {
               'div',
               { class: 'cat-head' },
               h('span', null, `${mode === 'expense' ? '支出' : '収入'}合計 `, h('strong', { class: 'money' }, formatYen(total))),
+              mode === 'expense' ? h('a', { class: 'goal-link', href: '#/budget' }, '目標設定') : null,
               h('label', { class: 'switch' }, h('input', { type: 'checkbox', checked: showSubs, onchange: (/** @type {Event} */ e) => nav({ sub: /** @type {HTMLInputElement} */ (e.target).checked ? '1' : '0' }) }), '中項目表示'),
             ),
             h(
@@ -694,19 +749,32 @@ function analysis(ctx) {
                   null,
                   h(
                     'a',
-                    { class: 'cat-row', href: `#/tx?${new URLSearchParams({ ...range, category: c.name, kind })}` },
+                    { class: `cat-row ${target(c.name) && c.value > target(c.name) ? 'over' : ''}`, 'data-cat': c.name, href: `#/tx?${new URLSearchParams({ ...range, category: c.name, kind })}` },
                     h('span', { class: 'sw', style: { background: color(i) } }),
                     h('span', { class: 'cat-name' }, c.name),
                     h('span', { class: 'pct' }, `${((c.value / total) * 100).toFixed(1)}%`),
                     h('span', { class: 'money' }, formatYen(c.value)),
+                    goalLine(c.value, target(c.name)),
                   ),
                   showSubs
                     ? h(
                         'ul',
                         { class: 'sub-list' },
-                        c.subs.map((s) =>
-                          h('li', null, h('a', { class: 'cat-row', href: `#/tx?${new URLSearchParams({ ...range, category: c.name, subcategory: s.name, kind })}` }, h('span', { class: 'cat-name' }, s.name), h('span', { class: 'pct' }, `${((s.value / total) * 100).toFixed(1)}%`), h('span', { class: 'money' }, formatYen(s.value)))),
-                        ),
+                        c.subs.map((s) => {
+                          const g = target(budgetKey(c.name, s.name));
+                          return h(
+                            'li',
+                            null,
+                            h(
+                              'a',
+                              { class: `cat-row ${g && s.value > g ? 'over' : ''}`, 'data-cat': budgetKey(c.name, s.name), href: `#/tx?${new URLSearchParams({ ...range, category: c.name, subcategory: s.name, kind })}` },
+                              h('span', { class: 'cat-name' }, s.name),
+                              h('span', { class: 'pct' }, `${((s.value / total) * 100).toFixed(1)}%`),
+                              h('span', { class: 'money' }, formatYen(s.value)),
+                              goalLine(s.value, g),
+                            ),
+                          );
+                        }),
                       )
                     : null,
                 ),
@@ -737,8 +805,12 @@ function analysis(ctx) {
   onSwipe(root, (dir) => {
     if (P.scale === 'all') return;
     const k = shiftPeriod(P.scale, P.key, dir);
-    if (k >= P.first && k <= P.last) ctx.go('', { scale: P.scale, p: k });
+    if (k >= P.first && k <= P.last) {
+      rememberVisibleCategory();
+      ctx.go('', { scale: P.scale, p: k });
+    }
   });
+  restoreVisibleCategory();
   return root;
 }
 
@@ -886,35 +958,57 @@ function budget(ctx) {
   const { params } = ctx.route();
   const keys = dataMonths(ctx);
   const m = params.get('month') && keys.includes(/** @type {string} */ (params.get('month'))) ? /** @type {string} */ (params.get('month')) : latestMonth(ctx);
-  const months = monthly(ctx.state.ledger.transactions);
-  const usage = budgetUsage(months, m, ctx.state.budgets);
-  const cats = [...ctx.categoryOptions().keys()].filter((c) => c !== '収入' && c !== '未分類');
-  // 過去3か月平均（予算の目安）
-  const avg = (/** @type {string} */ c) => {
-    const ms = [1, 2, 3].map((i) => months.get(addMonths(m, -i))?.byCategory.get(c) ?? 0);
-    return Math.round(ms.reduce((a, b) => a + b, 0) / 3);
+  const cash = (ctx.state.settings.basis ?? 'use') === 'cash';
+  const txs = cash ? cashBasis(ctx.state.ledger.transactions) : ctx.state.ledger.transactions;
+  const usage = budgetUsage(txs, periodRange('month', m), ctx.state.budgets);
+  const options = ctx.categoryOptions();
+  const cats = [...options.keys()].filter((c) => c !== '収入' && c !== '未分類');
+  // 過去3か月平均（目標の目安）
+  const past = [1, 2, 3].map((i) => categoryBreakdown(txs, periodRange('month', addMonths(m, -i)), 'expense'));
+  const avg = (/** @type {string} */ c, /** @type {string} */ sub = '') =>
+    Math.round(past.reduce((a, list) => { const x = list.find((y) => y.name === c); return a + ((sub ? x?.subs.find((y) => y.name === sub)?.value : x?.value) ?? 0); }, 0) / 3);
+  /** @type {{key: string, el: HTMLInputElement}[]} */
+  const inputs = [];
+  const input = (/** @type {string} */ key, /** @type {string} */ label, /** @type {number} */ hint) => {
+    const el = /** @type {HTMLInputElement} */ (h('input', { type: 'number', min: 0, step: 1000, inputmode: 'numeric', value: ctx.state.budgets[key] ? String(ctx.state.budgets[key]) : '', placeholder: `目安 ${hint.toLocaleString('ja-JP')}`, 'aria-label': `${label}の月の目標` }));
+    inputs.push({ key, el });
+    return el;
   };
-  const inputs = cats.map((c) => {
-    const el = /** @type {HTMLInputElement} */ (h('input', { type: 'number', min: 0, step: 1000, inputmode: 'numeric', value: ctx.state.budgets[c] ? String(ctx.state.budgets[c]) : '', placeholder: `目安 ${avg(c).toLocaleString('ja-JP')}`, 'aria-label': `${c}の月予算` }));
-    return { c, el };
+  const groups = cats.map((c) => {
+    const subs = [...(options.get(c) ?? [])].filter((x) => x && x !== '未分類').sort();
+    const set = subs.filter((x) => ctx.state.budgets[budgetKey(c, x)] > 0).length;
+    return h(
+      'div',
+      { class: 'goal-group' },
+      h('label', { class: 'goal-main' }, h('span', null, c), input(c, c, avg(c))),
+      subs.length
+        ? h(
+            'details',
+            { class: 'goal-subs', open: set > 0 ? true : null },
+            h('summary', null, `中分類ごとに設定${set ? `（${set}件設定中）` : ''}`),
+            subs.map((x) => h('label', null, h('span', null, x), input(budgetKey(c, x), `${c}・${x}`, avg(c, x)))),
+          )
+        : null,
+    );
   });
-  const total = usage.reduce((s, u) => ({ budget: s.budget + u.budget, spent: s.spent + u.spent }), { budget: 0, spent: 0 });
+  const mains = usage.filter((u) => !u.sub);
+  const total = mains.reduce((s, u) => ({ budget: s.budget + u.budget, spent: s.spent + u.spent }), { budget: 0, spent: 0 });
   return h(
     'div',
     { class: 'stack' },
     h('div', { class: 'toolbar' }, monthPicker(m, keys, (x) => ctx.go('budget', { month: x }))),
     usage.length
       ? card(
-          `${monthLabel(m)}の予算消化`,
-          h('div', { class: 'budget-total' }, h('span', null, `合計 ${formatYen(total.spent)} ／ ${formatYen(total.budget)}`), meter(total.budget ? total.spent / total.budget : 0)),
+          `${monthLabel(m)}の目標と実績`,
+          mains.length ? h('div', { class: 'budget-total' }, h('span', null, `大分類の合計 ${formatYen(total.spent)} ／ ${formatYen(total.budget)}`), meter(total.budget ? total.spent / total.budget : 0)) : null,
           h(
             'ul',
             { class: 'budget-list' },
             usage.map((u) =>
               h(
                 'li',
-                null,
-                h('div', { class: 'hbar-head' }, h('a', { href: `#/tx?month=${m}&category=${encodeURIComponent(u.category)}&kind=cashflow` }, u.category), h('span', { class: 'num' }, `${formatYen(u.spent)} ／ ${formatYen(u.budget)}`)),
+                { class: u.remaining < 0 ? 'over' : null },
+                h('div', { class: 'hbar-head' }, h('a', { href: `#/tx?${new URLSearchParams({ month: m, category: u.category, ...(u.sub ? { subcategory: u.sub } : {}), kind: 'cashflow' })}` }, u.sub ? `${u.category}・${u.sub}` : u.category), h('span', { class: 'num' }, `${formatYen(u.spent)} ／ ${formatYen(u.budget)}`)),
                 meter(u.rate),
                 h('div', { class: 'hbar-sub' }, u.remaining >= 0 ? `残り ${formatYen(u.remaining)}` : `${formatYen(-u.remaining)} 超過`),
               ),
@@ -923,21 +1017,22 @@ function budget(ctx) {
         )
       : null,
     card(
-      'カテゴリ別の月予算',
+      '月の目標金額',
+      h('p', { class: 'hint' }, `大分類・中分類のどちらにも設定できます。家計簿の一覧で、目標を超えたカテゴリは赤く表示されます（年表示では12か月分で比較）。集計は${cash ? '引き落とし日（マネフォ基準）' : '使った日'}です。`),
       h(
         'form',
         {
-          class: 'budget-form',
+          class: 'goal-form',
           onsubmit: async (/** @type {Event} */ e) => {
             e.preventDefault();
             /** @type {Record<string, number>} */
             const b = {};
-            for (const { c, el } of inputs) if (Number(el.value) > 0) b[c] = Math.round(Number(el.value));
+            for (const { key, el } of inputs) if (Number(el.value) > 0) b[key] = Math.round(Number(el.value));
             await ctx.saveBudgets(b);
-            toast('予算を保存しました');
+            toast('目標を保存しました');
           },
         },
-        inputs.map(({ c, el }) => h('label', null, c, el)),
+        groups,
         h('div', { class: 'actions' }, h('button', { type: 'submit', class: 'primary' }, '保存')),
       ),
     ),
