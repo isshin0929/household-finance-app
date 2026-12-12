@@ -95,11 +95,11 @@ const TABS = /** @type {const} */ ([
   ['more', 'メニュー', 'menu'],
 ]);
 /** メニューから開く画面（タブはメニューを光らせる） */
-const MENU_PAGES = ['paypay', 'calendar', 'budget', 'fixed', 'review', 'data'];
+const MENU_PAGES = ['paypay', 'calendar', 'budget', 'fixed', 'review', 'data', 'uncat'];
 /** 画面の見出し */
 const TITLES = /** @type {Record<string, string>} */ ({
   '': '家計簿', analysis: '家計簿', tx: '入出金', accounts: '口座', assets: '資産', more: 'メニュー',
-  paypay: 'PayPay', calendar: 'カレンダー', budget: '目標', fixed: '固定費', review: '要確認', data: 'データ',
+  paypay: 'PayPay', calendar: 'カレンダー', budget: '目標', fixed: '固定費', review: '要確認', data: 'データ', uncat: '未分類の整理',
 });
 
 function rebuild() {

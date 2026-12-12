@@ -441,6 +441,10 @@ export function buildLedger(storedFiles, user) {
   }
 
   // ---- カテゴリ ----
+  // 手動で振替に指定した明細（自分の口座への振込など）
+  for (const t of txs) {
+    if (u.kindOverrides[t.id] === 'transfer' && (t.kind === 'expense' || t.kind === 'income')) toTransfer(t, '手動で振替に指定');
+  }
   for (const t of txs) applyCategory(t, u);
   // 返金は元の支払いのカテゴリに合わせる（カテゴリ別集計で相殺されるように）
   for (const t of txs) {
@@ -505,7 +509,8 @@ function applyCategory(t, u) {
     return;
   }
   const d = lookupDict(u.dict, t.merchant);
-  if (d) {
+  // 学習した分類は同じ向きの明細にだけ使う（支出で覚えた取引先を、その相手からの入金に当てない）
+  if (d && (d.category === '収入') === (t.kind === 'income')) {
     t.category = d.category;
     t.subcategory = d.subcategory;
     t.categorySource = 'dict';

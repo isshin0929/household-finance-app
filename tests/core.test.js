@@ -383,3 +383,20 @@ test('残高：住宅ローン・確定拠出年金は除き、口座の急な�
   const ch = accountChanges(L.balances);
   assert.deepEqual(ch.map((c) => [c.date, c.type, c.name]), [['2030-02-28', 'appeared', 'B証券'], ['2030-04-30', 'disappeared', 'B証券']]);
 });
+
+test('未分類の整理：手動で振替に指定・学習した分類は同じ向きの明細にだけ使う', () => {
+  const mf = { transactions: [
+    { account: { name: 'サンプル銀行' }, amount: 50000, category: '未分類', date: '2030-02-10', description: 'テスト タロウ', subcategory: '未分類', type: 'expense' },
+    { account: { name: 'サンプル銀行' }, amount: 3000, category: '未分類', date: '2030-02-11', description: 'テスト商店', subcategory: '未分類', type: 'expense' },
+    { account: { name: 'サンプル銀行' }, amount: 8000, category: '収入', date: '2030-02-12', description: 'テスト商店', subcategory: 'その他入金', type: 'income' },
+  ] };
+  const L0 = buildLedger([file('mf.json', mf)], emptyUserState());
+  const person = L0.transactions.find((t) => t.description === 'テスト タロウ');
+  const shop = L0.transactions.find((t) => t.description === 'テスト商店' && t.kind === 'expense');
+  let u = { ...emptyUserState(), kindOverrides: { [person.id]: 'transfer' } };
+  u = withCategoryEdit(u, shop, { category: '食費', subcategory: '外食' }, 'merchant', learnKeyFor);
+  const L = buildLedger([file('mf.json', mf)], u);
+  assert.equal(L.transactions.find((t) => t.id === person.id).kind, 'transfer');
+  assert.equal(L.transactions.find((t) => t.description === 'テスト商店' && t.kind === 'expense').category, '食費');
+  assert.equal(L.transactions.find((t) => t.description === 'テスト商店' && t.kind === 'income').category, '収入');
+});

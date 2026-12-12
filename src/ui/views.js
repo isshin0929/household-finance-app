@@ -342,6 +342,7 @@ function more(ctx) {
   /** @type {[string, string, string, string|null][]} */
   const items = [
     ['review', '要確認', 'alert', n ? `${n}件` : 'なし'],
+    ['uncat', '未分類の整理', 'list', '取引先ごとにまとめて分類'],
     ['paypay', 'PayPay', 'card', '店別ランキング・支払い方法・カード照合'],
     ['calendar', 'カレンダー', 'calendar', '日別の収入・支出'],
     ['budget', '目標', 'target', '大分類・中分類ごとの月の目標金額'],
@@ -778,6 +779,7 @@ function analysis(ctx) {
       h(
         'div',
         { class: 'actions sheet-actions' },
+        category === '未分類' ? h('a', { class: 'button', href: '#/uncat', onclick: () => close() }, 'まとめて分類') : null,
         h('a', { class: 'button primary', href: `#/tx?${new URLSearchParams({ ...range, category, ...(sub ? { subcategory: sub } : {}), kind })}`, onclick: () => close() }, '入出金ですべて見る'),
       ),
     ]);
@@ -919,6 +921,95 @@ function analysis(ctx) {
   });
   if (ctx.clientId()) pullToRefresh(root, () => ctx.syncDrive());
   return root;
+}
+
+// ======================= 未分類の整理 =======================
+/** よく使う分類（ワンタップで決める） */
+const QUICK_CATS = /** @type {[string, string][]} */ ([
+  ['食費', '食料品'], ['食費', '外食'], ['食費', 'カフェ'], ['日用品', '日用品'], ['日用品', 'ドラッグストア'],
+  ['趣味・娯楽', 'その他趣味・娯楽'], ['衣服・美容', '衣服'], ['交通費', 'その他交通費'], ['その他', '雑費'],
+]);
+
+/**
+ * 未分類の支出を取引先ごとにまとめ、上から順に1回ずつ分類する。分類は取引先の辞書に学習され、同じ取引先のすべての明細に効く。
+ * @param {Ctx} ctx
+ */
+function uncat(ctx) {
+  if (!ctx.state.files.length) return empty(ctx);
+  /** @type {Map<string, {name: string, rows: Tx[], total: number, last: string}>} */
+  const groups = new Map();
+  for (const t of ctx.state.ledger.transactions) {
+    if (t.category !== '未分類' || (t.kind !== 'expense' && t.kind !== 'refund')) continue;
+    const key = learnKeyFor(t.merchant);
+    let g = groups.get(key);
+    if (!g) groups.set(key, (g = { name: chainName(t.merchant), rows: [], total: 0, last: t.date }));
+    g.rows.push(t);
+    g.total += expenseOf(t);
+    if (t.date > g.last) g.last = t.date;
+  }
+  const list = [...groups.values()].sort((a, b) => b.total - a.total);
+  const sum = list.reduce((a, g) => a + g.total, 0);
+  const cats = ctx.categoryOptions();
+  /** 自分の口座への振込などを振替にする（この取引先の未分類の明細すべて）。 @param {{name: string, rows: Tx[]}} g */
+  const toTransferAll = async (g) => {
+    const kindOverrides = { ...ctx.state.user.kindOverrides };
+    for (const t of g.rows) kindOverrides[t.id] = 'transfer';
+    await ctx.saveUser({ ...ctx.state.user, kindOverrides });
+    toast(`「${g.name}」の${g.rows.length}件を振替にしました（収支に含めません）`);
+  };
+  /** @param {Tx} t @param {string} category @param {string} sub */
+  const apply = async (t, category, sub) => {
+    await ctx.saveUser(withCategoryEdit(ctx.state.user, t, { category, subcategory: sub }, 'merchant', learnKeyFor));
+    toast(`「${chainName(t.merchant)}」を ${category}／${sub} にしました`);
+  };
+  return h(
+    'div',
+    { class: 'stack' },
+    h(
+      'section',
+      { class: 'card' },
+      h('dl', { class: 'summary' }, h('dt', null, '未分類の取引先'), h('dd', null, `${list.length}件`), h('dt', null, '未分類の支出（全期間）'), h('dd', null, h('span', { class: 'money neg' }, formatYen(sum)))),
+      h('p', { class: 'hint' }, '金額の大きい取引先から並んでいます。分類すると同じ取引先のすべての支出（これから取り込む分も）に適用されます。自分の口座への振込などは「振替にする」で収支から外せます。'),
+    ),
+    list.length
+      ? h(
+          'ul',
+          { class: 'uncat-list' },
+          list.map((g) => {
+            const t = g.rows[0];
+            const catSel = /** @type {HTMLSelectElement} */ (h('select', { 'aria-label': `${g.name}の大項目` }, h('option', { value: '' }, '大項目…'), [...cats.keys()].filter((c) => c !== '未分類' && c !== '収入').map((c) => h('option', { value: c }, c))));
+            const subSel = /** @type {HTMLSelectElement} */ (h('select', { 'aria-label': `${g.name}の中項目`, disabled: true }));
+            catSel.addEventListener('change', () => {
+              const subs = [...(cats.get(catSel.value) ?? [])];
+              subSel.replaceChildren(...subs.map((x) => h('option', { value: x }, x)));
+              subSel.disabled = !subs.length;
+            });
+            return h(
+              'li',
+              { class: 'card uncat-item' },
+              h('div', { class: 'uncat-head' }, h('strong', { class: 'uncat-name' }, g.name), h('span', { class: 'money neg' }, formatYen(g.total))),
+              h('p', { class: 'hint' }, `${g.rows.length}件・最終 ${g.last}`),
+              h(
+                'div',
+                { class: 'chips' },
+                QUICK_CATS.filter(([c, sub]) => cats.get(c)?.has(sub)).map(([c, sub]) =>
+                  h('button', { type: 'button', class: 'chip', onclick: () => apply(t, c, sub) }, h('span', { class: 'sw', style: { background: categoryColor(c) } }), sub === c ? c : sub),
+                ),
+                h('button', { type: 'button', class: 'chip chip-transfer', title: '自分の口座への振込・投資口座への入金など', onclick: () => toTransferAll(g) }, '振替にする'),
+              ),
+              h(
+                'div',
+                { class: 'row2 uncat-pick' },
+                catSel,
+                subSel,
+                h('button', { type: 'button', class: 'primary', onclick: () => (catSel.value && subSel.value ? apply(t, catSel.value, subSel.value) : toast('大項目と中項目を選んでください', 'error')) }, '決定'),
+              ),
+              h('details', { class: 'table-toggle' }, h('summary', null, '明細を見る'), txGroups(ctx, g.rows.slice(0, 50))),
+            );
+          }),
+        )
+      : card('未分類はありません', h('p', { class: 'hint' }, 'すべての支出が分類されています。')),
+  );
 }
 
 // ======================= カレンダー =======================
@@ -1522,4 +1613,4 @@ function driveCard(ctx) {
 }
 
 /** @type {Record<string, (ctx: Ctx) => Node>} */
-export const views = { '': analysis, tx: transactions, accounts, analysis, calendar, paypay, budget, fixed, review, data, assets, more };
+export const views = { '': analysis, tx: transactions, accounts, analysis, calendar, paypay, budget, fixed, review, data, assets, more, uncat };

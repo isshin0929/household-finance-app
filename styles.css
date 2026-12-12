@@ -707,3 +707,14 @@ a.button.primary { background: var(--accent); color: var(--accent-ink); border-c
 html, body { overflow-anchor: none; } /* 再描画直後にブラウザが勝手にスクロール位置を補正して画面が震えるのを防ぐ */
 html, body { overflow-x: clip; } /* 横に動かした中身で画面幅が広がり、スマホが一瞬縮小表示して震えるのを防ぐ */
 .app-version { text-align: center; }
+
+/* 未分類の整理 */
+.uncat-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+.uncat-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.uncat-name { overflow-wrap: anywhere; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.chip { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 10px; font-size: 0.85rem; font-weight: 400; letter-spacing: 0; }
+.chip .sw { width: 10px; height: 10px; }
+.uncat-pick { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; }
+.sheet-actions { gap: 8px; }
+.chip-transfer { border-style: dashed; }
