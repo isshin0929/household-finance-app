@@ -1,6 +1,6 @@
 // Service Worker：オフライン起動と、Android の共有メニューからのファイル受け取り（Web Share Target）。
 // 家計データはキャッシュしない（キャッシュするのはアプリのコードのみ）。
-const VERSION = 'v23';
+const VERSION = 'v24';
 const CACHE = `kakeibo-shell-${VERSION}`;
 const SHELL = [
   './',
@@ -65,7 +65,8 @@ self.addEventListener('fetch', (event) => {
 
   // ネットワーク優先（最新のコードを使い、オフライン時はキャッシュ）
   event.respondWith(
-    fetch(req)
+    // HTTP キャッシュ（GitHub Pages は最大10分）に古いコードが残らないよう、毎回サーバーに確認する
+    fetch(req, { cache: 'no-cache' })
       .then(async (res) => {
         if (isCacheable(res)) {
           const c = await caches.open(CACHE);

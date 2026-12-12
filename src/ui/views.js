@@ -11,7 +11,7 @@ import { learnKeyFor } from '../core/categorize.js';
 import { withCategoryEdit } from '../core/ledger.js';
 import { toCsv } from '../core/csv.js';
 import { makeBackup } from '../core/backup.js';
-import { CONFIG } from '../config.js';
+import { APP_VERSION, CONFIG } from '../config.js';
 import { addMonths, chainName, formatSignedYen, formatYen, monthOf, monthRange } from '../core/util.js';
 
 /**
@@ -374,6 +374,7 @@ function more(ctx) {
         h('li', null, h('a', { href: `#/${p}` }, h('span', { class: 'menu-icon' }, icon(ic)), h('span', { class: 'menu-label' }, label, sub ? h('small', null, sub) : null), p === 'review' && n ? h('span', { class: 'badge' }, String(n)) : null, icon('chevron'))),
       ),
     ),
+    h('p', { class: 'hint app-version' }, `アプリの版：${APP_VERSION}`),
   );
 }
 
@@ -673,6 +674,16 @@ export function afterRender() {
     const root = /** @type {HTMLElement|null} */ (el.closest('.stack'));
     if (lack > 0 && root) root.style.paddingBottom = `${Math.ceil(lack)}px`;
     window.scrollTo(0, y);
+    // スマホでは指を離した直後のスクロールの惰性などで位置が流されることがあるため、少しのあいだ位置を保つ
+    const until = performance.now() + 350;
+    let touched = false; // 利用者が触ったら、その操作を優先する
+    window.addEventListener('touchstart', () => (touched = true), { once: true, passive: true });
+    const hold = () => {
+      if (!el.isConnected || touched) return;
+      if (Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y);
+      if (performance.now() < until) requestAnimationFrame(hold);
+    };
+    requestAnimationFrame(hold);
   }
 }
 

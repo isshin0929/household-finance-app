@@ -2,6 +2,9 @@
 /**
  * アプリの設定。秘密情報は置かないこと（このファイルは公開される）。
  */
+/** アプリの版。sw.js の VERSION と同じ値にそろえる（メニューに表示して、どの版が動いているか確かめられるように） */
+export const APP_VERSION = 'v24';
+
 export const CONFIG = {
   /**
    * Google Cloud で作成した OAuth クライアント ID（ウェブアプリ、〜.apps.googleusercontent.com）。

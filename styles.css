@@ -696,3 +696,4 @@ a.button.primary { background: var(--accent); color: var(--accent-ink); border-c
 .sheet-actions .button { flex: 1; }
 html, body { overflow-anchor: none; } /* 再描画直後にブラウザが勝手にスクロール位置を補正して画面が震えるのを防ぐ */
 html, body { overflow-x: clip; } /* 横に動かした中身で画面幅が広がり、スマホが一瞬縮小表示して震えるのを防ぐ */
+.app-version { text-align: center; }

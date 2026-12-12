@@ -93,6 +93,8 @@ export function followSwipe(el, o) {
       st.lock = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
     }
     if (st.lock !== 'x') return;
+    // 横に動かしている間は縦スクロール（とその惰性）を起こさない。惰性が残ると切り替え後の位置合わせが流されるため
+    if (e.cancelable) e.preventDefault();
     mx = dx;
     const dir = dx > 0 ? -1 : 1;
     const can = o.canGo(dir);
@@ -100,7 +102,7 @@ export function followSwipe(el, o) {
     const max = can ? 56 : 12;
     const d = Math.sign(dx) * max * (1 - Math.exp(-Math.abs(dx) / (max * 2.2)));
     setX(d);
-  }, { passive: true });
+  }, { passive: false });
   const end = () => {
     if (!st) return;
     const fast = Date.now() - st.t < 220 && Math.abs(mx) > 45;
