@@ -5,14 +5,14 @@ import { categoryColor, categoryIcon, categoryIconName, icon } from './icons.js'
 import { barChart, donut, hbars, lineChart, meter } from './charts.js';
 import { countUp, enteringBySwipe, followSwipe, pullToRefresh, setEnter, sheet } from './motion.js';
 import {
-  accountChanges, accountGroups, assetBreakdown, assetSeries, budgetKey, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, incomeOf, filterTx, fixedCostPlan, fixedKeyOf, fixedMonthly, FIXED_MIN_AMOUNT, latestAccounts, monthly, paypayAnalysis, pointSummary,
+  accountChanges, accountGroups, assetBreakdown, assetSeries, budgetKey, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, staleAccounts, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, incomeOf, filterTx, fixedCostPlan, fixedKeyOf, fixedMonthly, FIXED_MIN_AMOUNT, latestAccounts, monthly, paypayAnalysis, pointSummary,
 } from '../core/analytics.js';
 import { learnKeyFor } from '../core/categorize.js';
 import { withCategoryEdit } from '../core/ledger.js';
 import { toCsv } from '../core/csv.js';
 import { makeBackup } from '../core/backup.js';
 import { APP_VERSION, CONFIG } from '../config.js';
-import { addMonths, chainName, formatSignedYen, formatYen, monthOf, monthRange } from '../core/util.js';
+import { addMonths, chainName, formatSignedYen, formatYen, monthOf, monthRange, normText } from '../core/util.js';
 
 /**
  * @typedef {import('../app.js').Ctx} Ctx
@@ -176,6 +176,13 @@ function stat(label, value) {
 }
 
 // ======================= 口座 =======================
+/** 更新が止まっている口座の注意書き。 @param {{since: string, days: number}} [s] */
+function staleNote(s) {
+  if (!s) return null;
+  const [y, m, d] = s.since.split('-').map(Number);
+  return h('small', { class: 'stale' }, `▲ ${y}/${m}/${d} から更新なし（${s.days}日）`);
+}
+
 /** @param {Ctx} ctx */
 function accounts(ctx) {
   const L = ctx.state.ledger;
@@ -183,6 +190,7 @@ function accounts(ctx) {
   const groups = accountGroups(L.balances, L.holdings);
   if (!groups.length) return card('口座', h('p', null, 'マネーフォワードの残高データ（mf-*-balances.json）または保有資産（mf-holdings-*.json）を取り込むと表示されます。'));
   const date = L.balances[L.balances.length - 1]?.date;
+  const stale = staleAccounts(L.balances);
   return h(
     'div',
     { class: 'stack' },
@@ -199,7 +207,7 @@ function accounts(ctx) {
             h(
               'li',
               null,
-              h('div', { class: 'acct-row' }, h('span', { class: 'acct-name' }, inst.name), h('span', { class: `money ${inst.total < 0 ? 'neg' : ''}` }, formatYen(inst.total))),
+              h('div', { class: 'acct-row' }, h('span', { class: 'acct-name' }, inst.name, staleNote(stale.get(normText(inst.name)))), h('span', { class: `money ${inst.total < 0 ? 'neg' : ''}` }, formatYen(inst.total))),
               inst.items.length > 1 || inst.items[0]?.name !== inst.name
                 ? h('ul', { class: 'acct-items' }, inst.items.map((it) => h('li', null, h('span', null, it.name), h('span', { class: 'money' }, formatYen(it.amount)))))
                 : null,

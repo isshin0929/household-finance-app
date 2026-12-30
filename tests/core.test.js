@@ -475,3 +475,20 @@ test('折れ線グラフ：横の位置は実際の日付の間隔になり、�
   assert.deepEqual(linePositions(3), [0, 0.5, 1]);
   assert.deepEqual(linePositions(1, ['2030-01-01']), [0.5]);
 });
+
+test('口座：残高データの日付より3日以上更新が止まった口座だけを「更新なし」にする', async () => {
+  const { staleAccounts } = await import('../src/core/analytics.js');
+  const acc = (name, last_retrieved_at) => ({ name, amount: 1000, ...(last_retrieved_at ? { last_retrieved_at } : {}) });
+  const bal = (date, accounts) => ({ date, categories: [{ name: '普通預金', amount: 0, accounts }], fileId: 'x' });
+  const old = bal('2030-03-19', [acc('前日だけ停止', '2030-01-01T00:00:00+09:00')]);
+  const m = staleAccounts([old, bal('2030-03-20', [
+    acc('毎日更新', '2030-03-21T06:00:00+09:00'),
+    acc('2日前', '2030-03-18T06:00:00+09:00'),
+    acc('停止', '2030-03-10T23:30:00+09:00'),
+    acc('日本時間で17日', '2030-03-16T20:00:00Z'),
+    acc('古い形式'),
+    acc('同名', '2030-03-20T06:00:00+09:00'), acc('同名', '2030-03-15T06:00:00+09:00'),
+  ])]);
+  assert.deepEqual([...m], [['停止', { since: '2030-03-10', days: 10 }], ['日本時間で17日', { since: '2030-03-17', days: 3 }], ['同名', { since: '2030-03-15', days: 5 }]]);
+  assert.equal(staleAccounts([]).size, 0);
+});

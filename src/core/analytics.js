@@ -1,6 +1,6 @@
 // @ts-check
 /** 集計・分析（DOM 非依存、純関数） */
-import { addMonths, chainName, dictKey, median, monthOf, normText } from './util.js';
+import { addMonths, chainName, dayDiff, dictKey, median, monthOf, normText } from './util.js';
 
 /**
  * @typedef {import('./ledger.js').Tx} Tx
@@ -524,6 +524,33 @@ export function categoryBreakdown(txs, range, mode) {
     }))
     .filter((c) => c.value > 0)
     .sort((a, b) => b.value - a.value);
+}
+
+/** 残高の日付からこの日数以上前に最後に更新された口座を「更新なし」とする（毎朝の更新が1〜2回抜けただけでは出さない） */
+export const STALE_DAYS = 3;
+
+/**
+ * マネーフォワードでの更新が止まっている口座（連携切れの早期発見用）。
+ * 基準は端末の今日ではなく残高データの日付。アプリに取り込んでいないだけの口座を「更新なし」にしないため。
+ * 同じ名前の口座が複数あるときは、最も古い更新日を採用する。
+ * @param {Ledger['balances']} balances 日付昇順
+ * @returns {Map<string, {since: string, days: number}>} 口座名（normText 済み）→ 最後に更新された日（日本時間）と経過日数
+ */
+export function staleAccounts(balances) {
+  /** @type {Map<string, {since: string, days: number}>} */
+  const out = new Map();
+  const last = balances[balances.length - 1];
+  for (const c of last?.categories ?? []) {
+    for (const a of c.accounts ?? []) {
+      const t = Date.parse(/** @type {any} */ (a).last_retrieved_at ?? '');
+      if (Number.isNaN(t)) continue; // 最終取得日時のない古い形式のデータ
+      const since = new Date(t + 9 * 3600 * 1000).toISOString().slice(0, 10);
+      const days = dayDiff(since, last.date);
+      const name = normText(a.name);
+      if (days >= STALE_DAYS && days > (out.get(name)?.days ?? 0)) out.set(name, { since, days });
+    }
+  }
+  return out;
 }
 
 /** 資産の分類（マネーフォワードの資産カテゴリ名）→ 口座の種類。 */
