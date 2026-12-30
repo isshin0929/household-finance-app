@@ -277,12 +277,11 @@ function signOutDrive() {
   render();
 }
 
-/** 下部タブ。家計簿が最初の画面。PayPay・予算などはメニューから開く。 */
+/** 下部タブ。ふりかえりが最初の画面。固定費は支出、口座は資産の中で切り替える。 */
 const TABS = /** @type {const} */ ([
-  ['', '家計簿', 'pie'],
+  ['', 'ふりかえり', 'history'],
+  ['spend', '支出', 'pie'],
   ['tx', '入出金', 'list'],
-  ['fixed', '固定費', 'repeat'],
-  ['accounts', '口座', 'bank'],
   ['assets', '資産', 'trend'],
   ['more', 'メニュー', 'menu'],
 ]);
@@ -290,8 +289,8 @@ const TABS = /** @type {const} */ ([
 const MENU_PAGES = ['paypay', 'calendar', 'budget', 'review', 'data', 'uncat', 'oneoff', 'excluded'];
 /** 画面の見出し */
 const TITLES = /** @type {Record<string, string>} */ ({
-  '': '家計簿', analysis: '家計簿', tx: '入出金', accounts: '口座', assets: '資産', more: 'メニュー',
-  paypay: 'PayPay', calendar: 'カレンダー', budget: '目標', fixed: '固定費', review: '要確認', data: 'データ', uncat: '未分類の整理', oneoff: '一度きりの入出金', excluded: '集計から外した明細',
+  '': 'ふりかえり', spend: '支出', tx: '入出金', accounts: '資産', assets: '資産', more: 'メニュー',
+  paypay: 'PayPay', calendar: 'カレンダー', budget: '目標', fixed: '支出', review: '要確認', data: 'データ', uncat: '未分類の整理', oneoff: '一度きりの入出金', excluded: '集計から外した明細',
 });
 
 function rebuild() {
@@ -466,7 +465,7 @@ function render() {
   const { path } = route();
   const nav = /** @type {HTMLElement} */ (document.getElementById('nav'));
   const n = openReviews().length;
-  const tab = path === 'analysis' ? '' : MENU_PAGES.includes(path) ? 'more' : path;
+  const tab = path === 'fixed' ? 'spend' : path === 'accounts' ? 'assets' : MENU_PAGES.includes(path) ? 'more' : path;
   replace(
     nav,
     TABS.map(([p, label, ic]) =>
@@ -484,7 +483,7 @@ function render() {
   document.title = `${title} - 家計簿`;
   replace(
     /** @type {HTMLElement} */ (document.getElementById('header-actions')),
-    (path === '' || path === 'analysis') && clientId() ? h('button', { class: 'icon-btn', 'aria-label': 'Drive から更新', title: 'Drive から更新', onclick: () => syncDrive() }, icon('refresh')) : null,
+    (path === '' || path === 'spend') && clientId() ? h('button', { class: 'icon-btn', 'aria-label': 'Drive から更新', title: 'Drive から更新', onclick: () => syncDrive() }, icon('refresh')) : null,
   );
   const main = /** @type {HTMLElement} */ (document.getElementById('main'));
   const view = views[path] ?? views[''];

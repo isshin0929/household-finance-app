@@ -4,6 +4,7 @@ import { s } from './dom.js';
 
 /** @type {Record<string, string[]>} */
 const PATHS = {
+  history: ['M4 12a8 8 0 1 0 2.5-5.8', 'M4 4v4h4', 'M12 8v4l3 2'],
   home: ['M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z'],
   list: ['M4 6h16', 'M4 12h16', 'M4 18h10'],
   chart: ['M5 20V10', 'M12 20V4', 'M19 20v-7'],
