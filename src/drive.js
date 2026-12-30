@@ -164,7 +164,10 @@ export function fileVersion(f) {
 export async function fetchNewFiles(o) {
   const folderId = await resolveFolder(o);
   const files = await listTargetFiles(folderId);
-  const fresh = files.filter((f) => o.seen[f.id] !== fileVersion(f));
+  // Drive の一覧は順番が決まっていないので、古いものから取り込む（後から取り込んだ方を正とするため）
+  const fresh = files
+    .filter((f) => o.seen[f.id] !== fileVersion(f))
+    .sort((a, b) => (a.modifiedTime === b.modifiedTime ? (a.name < b.name ? -1 : 1) : a.modifiedTime < b.modifiedTime ? -1 : 1));
   /** @type {{name: string, text: string}[]} */
   const items = [];
   const seen = { ...o.seen };

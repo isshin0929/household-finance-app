@@ -250,6 +250,7 @@ function assetTrend(L) {
             width: 340,
             height: 180,
             labels: series.map((x) => x.date.slice(2, 7).replace(/-/g, '/')),
+            dates: series.map((x) => x.date),
             series: [
               { name: '資産総額', color: 'var(--accent)', values: series.map((x) => x.assets) },
               { name: '純資産', color: 'var(--series-1)', values: series.map((x) => x.net) },

@@ -101,15 +101,41 @@ export function emptyUserState() {
 }
 
 /**
+ * 毎朝の自動取得ファイル（mf-transactions-YYYY-MM-DD.json など）の日付。それ以外のファイルは空文字。
+ * @param {string} name
+ */
+export function dailyFileDate(name) {
+  return /^mf-(?:transactions|balances|holdings|summaries)-(\d{4}-\d{2}-\d{2})(?!\d)/i.exec(name)?.[1] ?? '';
+}
+
+/**
+ * 計算に使う順番。日付のないファイルを取り込み順に並べ、そのあとに日次ファイルを名前の日付順に並べる。
+ * 取り込んだ順番（Drive が返す順など）に関係なく、新しい日付の内容が正になる。
+ * @param {StoredFile[]} files
+ */
+export function applyOrder(files) {
+  return files
+    .map((f) => ({ f, d: dailyFileDate(f.name) }))
+    .sort((a, b) => (a.d === b.d ? a.f.seq - b.f.seq : a.d < b.d ? -1 : 1))
+    .map((x) => x.f);
+}
+
+/**
  * 複数ファイルにまたがるレコードを「キーごとの件数はファイル内件数の最大値」で統合する（多重集合の和）。
  * 同じ日・同じ店・同じ金額の正当な複数件は残し、重なったファイル同士の重複だけを消す。
  * 同じキーのレコードは後から取り込んだファイルの内容を正とする。
+ *
+ * snapshot のファイル（日次の自動取得）は、その期間の明細の全部とみなす。期間内にあるのにそのファイルにない行は、
+ * 元データで消えた（削除・振替への変更など）と判断して外し、ログに残す。ただし次の行は外さない。
+ * - そのファイルにも、同じ日の残高（liveGroups）にも出てこない口座の行（口座の連携が切れただけの可能性がある）
+ * - 日次ファイルより後に取り込んだ、日付のないファイルにある行（keepKeys）
  * @template T
- * @param {{fileId: string, records: T[]}[]} files 取り込み順
+ * @param {{fileId: string, records: T[], snapshot?: boolean, keepKeys?: Map<string, number>, liveGroups?: Set<string>}[]} files 適用順
  * @param {(r: T) => string} keyOf
  * @param {object} [opt]
  * @param {(r: T) => string} [opt.looseKeyOf] 内容の表記ゆれ検出用（キーより粗い）
  * @param {(r: T) => string} [opt.dateOf]
+ * @param {(r: T) => string} [opt.groupOf] 口座（snapshot で消えた行の判定用）
  * @param {(r: T) => string} [opt.describe]
  * @param {(a: T, b: T) => boolean} [opt.same]
  * @param {LogEntry[]} [opt.log]
@@ -180,6 +206,21 @@ export function mergeMultiset(files, keyOf, opt = {}) {
       const records = rs.length >= cur.records.length ? rs : [...rs, ...cur.records.slice(rs.length)];
       merged.set(k, { records, fileId: f.fileId });
     }
+
+    if (f.snapshot && opt.dateOf && minDate) {
+      const seenGroups = new Set([...(f.liveGroups ?? []), ...f.records.map((r) => opt.groupOf?.(r) ?? '')]);
+      for (const [k, v] of merged) {
+        const r = v.records[0];
+        const d = opt.dateOf(r);
+        if (d < minDate || d > maxDate || !seenGroups.has(opt.groupOf?.(r) ?? '')) continue;
+        const keep = Math.max(groups.get(k)?.length ?? 0, f.keepKeys?.get(k) ?? 0);
+        const gone = v.records.length - keep;
+        if (gone <= 0) continue;
+        if (keep) merged.set(k, { ...v, records: v.records.slice(0, keep) });
+        else merged.delete(k);
+        opt.log?.push({ at: f.fileId, message: `マネーフォワードの新しい明細にないため集計から外しました: ${opt.describe?.(r) ?? k}${gone > 1 ? `（${gone}件）` : ''}` });
+      }
+    }
   }
   /** @type {{key: string, index: number, record: T, fileId: string}[]} */
   const out = [];
@@ -227,9 +268,11 @@ export function buildLedger(storedFiles, user) {
   const u = { ...emptyUserState(), ...user };
   /** @type {LogEntry[]} */
   const log = [];
-  const files = [...storedFiles].sort((a, b) => a.seq - b.seq);
+  const files = applyOrder(storedFiles);
 
-  /** @type {{fileId: string, records: MfTransaction[]}[]} */ const mfTxFiles = [];
+  /** @type {{fileId: string, records: MfTransaction[], daily: string, seq: number}[]} */ const mfTxFiles = [];
+  /** @type {Map<string, Set<string>>} 日次の残高ファイルの日付 → 載っている口座（連携が続いている口座） */
+  const liveAccounts = new Map();
   /** @type {{fileId: string, records: PayPayRow[]}[]} */ const ppFiles = [];
   /** @type {Map<string, {date: string, categories: MfBalance['categories'], fileId: string}>} */
   const balanceByDate = new Map();
@@ -242,7 +285,7 @@ export function buildLedger(storedFiles, user) {
     try {
       const p = parseFile(f.name, f.text);
       fileInfo.push({ file: f, kind: p.kind, count: p.records.length });
-      if (p.kind === 'mf-transactions') mfTxFiles.push({ fileId: f.id, records: p.records });
+      if (p.kind === 'mf-transactions') mfTxFiles.push({ fileId: f.id, records: p.records, daily: dailyFileDate(f.name), seq: f.seq });
       else if (p.kind === 'paypay-csv') {
         ppFiles.push({ fileId: f.id, records: p.records });
         if (p.records.length) {
@@ -250,8 +293,12 @@ export function buildLedger(storedFiles, user) {
           let m = monthOf(ds[0]);
           for (; m <= monthOf(ds[ds.length - 1]); m = addMonths(m, 1)) paypayMonths.add(m);
         }
-      } else if (p.kind === 'mf-balances') for (const b of p.records) balanceByDate.set(b.date, { ...b, categories: b.categories.filter((c) => !EXCLUDED_ASSET_CATEGORIES.includes(c.name)), fileId: f.id });
-      else if (p.kind === 'mf-summaries') for (const s of p.records) summaryByMonth.set(s.month, s);
+      } else if (p.kind === 'mf-balances') {
+        for (const b of p.records) balanceByDate.set(b.date, { ...b, categories: b.categories.filter((c) => !EXCLUDED_ASSET_CATEGORIES.includes(c.name)), fileId: f.id });
+        const latest = p.records.reduce((a, b) => (b.date > a.date ? b : a), p.records[0]);
+        const daily = dailyFileDate(f.name);
+        if (daily && latest) liveAccounts.set(daily, new Set(latest.categories.flatMap((c) => (c.accounts ?? []).map((a) => normText(a.name)))));
+      } else if (p.kind === 'mf-summaries') for (const s of p.records) summaryByMonth.set(s.month, s);
       else if (p.kind === 'mf-holdings') holdings = p.records.filter((x) => !EXCLUDED_ASSET_CATEGORIES.includes(String(/** @type {any} */ (x).asset_category ?? '')));
     } catch (e) {
       fileInfo.push({ file: f, kind: 'error', count: 0, error: e instanceof Error ? e.message : String(e) });
@@ -262,9 +309,24 @@ export function buildLedger(storedFiles, user) {
   const txs = [];
 
   // ---- MF 明細 ----
-  const mfMerged = mergeMultiset(mfTxFiles, mfKey, {
+  const undated = mfTxFiles.filter((f) => !f.daily);
+  const mfFiles = mfTxFiles.map((f) => {
+    if (!f.daily) return f;
+    /** @type {Map<string, number>} */
+    const keepKeys = new Map();
+    for (const u2 of undated) {
+      if (u2.seq < f.seq) continue;
+      /** @type {Map<string, number>} */
+      const n = new Map();
+      for (const r of u2.records) n.set(mfKey(r), (n.get(mfKey(r)) ?? 0) + 1);
+      for (const [k, c] of n) keepKeys.set(k, Math.max(c, keepKeys.get(k) ?? 0));
+    }
+    return { ...f, snapshot: true, keepKeys, liveGroups: liveAccounts.get(f.daily) };
+  });
+  const mfMerged = mergeMultiset(mfFiles, mfKey, {
     looseKeyOf: mfLooseKey,
     dateOf: (t) => t.date,
+    groupOf: (t) => normText(t.account?.name || t.account?.institution_name),
     describe: (t) => `${t.date} ${t.description} ¥${t.amount}`,
     same: (a, b) => a.category === b.category && a.subcategory === b.subcategory,
     log,

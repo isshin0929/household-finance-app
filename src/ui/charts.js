@@ -52,9 +52,48 @@ function swatchLine(color, label) {
 }
 
 /**
+ * 折れ線の各点の横位置（0〜1）。日付があれば実際の間隔、なければ等間隔。
+ * @param {number} n @param {string[]} [dates] YYYY-MM-DD（昇順）
+ * @returns {number[]}
+ */
+export function linePositions(n, dates) {
+  if (n <= 1) return Array(n).fill(0.5);
+  if (dates) {
+    const t = dates.map((d) => Date.parse(`${d}T00:00:00Z`));
+    const span = t[n - 1] - t[0];
+    if (span > 0) return t.map((x) => (x - t[0]) / span);
+  }
+  return Array.from({ length: n }, (_, i) => i / (n - 1));
+}
+
+/** 横位置に最も近い点の番号。 @param {number[]} pos @param {number} x 0〜1 */
+export function nearestIndex(pos, x) {
+  let best = 0;
+  for (let i = 1; i < pos.length; i++) if (Math.abs(pos[i] - x) < Math.abs(pos[best] - x)) best = i;
+  return best;
+}
+
+/**
+ * 軸ラベルを付ける点を、重ならないように選ぶ（最後の点は必ず含め、同じ文字のラベルは1つだけ）。
+ * @param {number[]} pos @param {string[]} labels @param {number} [count] 最大の数
+ * @returns {number[]}
+ */
+export function spacedTicks(pos, labels, count = 6) {
+  /** @type {number[]} */
+  const out = [];
+  const gap = 1 / count;
+  for (let i = pos.length - 1; i >= 0; i--) {
+    const prev = out[out.length - 1];
+    if (prev === undefined || (pos[prev] - pos[i] >= gap - 1e-9 && labels[i] !== labels[prev])) out.push(i);
+  }
+  return out.reverse();
+}
+
+/**
  * 折れ線グラフ（時系列）。
  * @param {object} o
  * @param {string[]} o.labels       x 軸ラベル（日付など）
+ * @param {string[]} [o.dates]      各点の日付 YYYY-MM-DD（昇順）。指定すると、横の位置を実際の日付の間隔にする
  * @param {{name: string, color: string, values: (number|null)[]}[]} o.series
  * @param {string} o.title          スクリーンリーダー向け
  * @param {number} [o.height]
@@ -71,7 +110,8 @@ export function lineChart(o) {
   const y0 = ticks[0];
   const y1 = ticks[ticks.length - 1];
   const n = o.labels.length;
-  const X = (/** @type {number} */ i) => pad.l + (n <= 1 ? (W - pad.l - pad.r) / 2 : (i * (W - pad.l - pad.r)) / (n - 1));
+  const pos = linePositions(n, o.dates); // 0〜1
+  const X = (/** @type {number} */ i) => pad.l + pos[i] * (W - pad.l - pad.r);
   const Y = (/** @type {number} */ v) => pad.t + ((y1 - v) * (H - pad.t - pad.b)) / (y1 - y0);
   const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': o.title });
   for (const t of ticks) {
@@ -79,8 +119,9 @@ export function lineChart(o) {
     svg.append(s('text', { x: pad.l - 6, y: Y(t) + 4, class: 'tick', 'text-anchor': 'end' }, compactYen(t)));
   }
   const every = Math.max(1, Math.ceil(n / 7));
+  const ticksAt = o.dates ? new Set(spacedTicks(pos, o.labels)) : null;
   o.labels.forEach((l, i) => {
-    if (i % every === 0 || i === n - 1) svg.append(s('text', { x: X(i), y: H - 8, class: 'tick', 'text-anchor': 'middle' }, l));
+    if (ticksAt ? ticksAt.has(i) : i % every === 0 || i === n - 1) svg.append(s('text', { x: X(i), y: H - 8, class: 'tick', 'text-anchor': 'middle' }, l));
   });
   for (const sr of o.series) {
     let d = '';
@@ -117,12 +158,12 @@ export function lineChart(o) {
   const move = (/** @type {PointerEvent} */ e) => {
     const r = svg.getBoundingClientRect();
     const px = ((e.clientX - r.left) / r.width) * W;
-    const i = Math.max(0, Math.min(n - 1, Math.round(((px - pad.l) / (W - pad.l - pad.r)) * (n - 1))));
+    const i = nearestIndex(pos, (px - pad.l) / (W - pad.l - pad.r));
     cross.setAttribute('x1', String(X(i)));
     cross.setAttribute('x2', String(X(i)));
     cross.setAttribute('visibility', 'visible');
     show((X(i) / W) * r.width, e.clientY - r.top, [
-      h('strong', null, o.labels[i]),
+      h('strong', null, o.dates ? o.dates[i].replace(/-/g, '/') : o.labels[i]),
       ...o.series.map((sr) => swatchLine(sr.color, `${sr.name} ${sr.values[i] == null ? '—' : formatYen(/** @type {number} */ (sr.values[i]))}`)),
     ]);
   };

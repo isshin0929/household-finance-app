@@ -416,3 +416,62 @@ test('固定費：手動で外す・含める、少額は除く、月ごとの�
   assert.equal(fm.get('2030-03').total, 5000);
   assert.equal(fm.get('2030-01'), undefined);
 });
+
+const mfTx = (date, amount, description, category = '食費', bank = 'テストカード') => ({ account: { institution_name: bank, name: bank }, amount, category, subcategory: category, date, description, type: 'expense' });
+const at = (name, s, data) => ({ id: `${name}#${s}`, name, text: JSON.stringify(data), importedAt: '', seq: s });
+
+test('日次ファイル：取り込んだ順番に関係なく、名前の日付が新しい内容を正とする', () => {
+  const holding = (v) => ({ holdings: [{ name: 'テスト株', asset_category: '国内株', current_value: v }] });
+  const summary = (v) => ({ household_summaries: [{ month: '2030-03', income: [], expenses: [{ category_name: '食費', value_in_jpy: v }] }] });
+  const tx = (cat) => ({ transactions: [mfTx('2030-03-05', 700, 'テスト店', cat)] });
+  const L = buildLedger([
+    at('mf-holdings-2030-03-11.json', 0, holding(200)), at('mf-holdings-2030-03-10.json', 1, holding(100)),
+    at('mf-summaries-2030-03-11.json', 2, summary(20)), at('mf-summaries-2030-03-10.json', 3, summary(10)),
+    at('mf-transactions-2030-03-11.json', 4, tx('趣味・娯楽')), at('mf-transactions-2030-03-10.json', 5, tx('食費')),
+  ], emptyUserState());
+  assert.equal(L.holdings[0].current_value, 200);
+  assert.equal(L.summaries[0].expenses[0].value_in_jpy, 20);
+  assert.deepEqual(L.transactions.map((t) => t.category), ['趣味・娯楽']);
+});
+
+test('日次ファイル：新しい明細にない行は外してログに残し、期間が過ぎても復活しない', () => {
+  const history = at('mf-history-transactions.json', 0, { transactions: [mfTx('2030-02-01', 100, '期間外')] });
+  const d1 = at('mf-transactions-2030-03-10.json', 1, { transactions: [
+    mfTx('2030-03-01', 100, '残る'), mfTx('2030-03-05', 555, '消える'), mfTx('2030-03-06', 300, '2件が1件に'), mfTx('2030-03-06', 300, '2件が1件に'),
+    mfTx('2030-03-07', 400, '連携切れ', '食費', '別の銀行'), mfTx('2030-03-09', 100, '残る'),
+  ] });
+  const d2 = at('mf-transactions-2030-03-11.json', 2, { transactions: [mfTx('2030-03-01', 100, '残る'), mfTx('2030-03-06', 300, '2件が1件に'), mfTx('2030-03-09', 100, '残る')] });
+  const d3 = at('mf-transactions-2030-04-20.json', 3, { transactions: [mfTx('2030-03-20', 100, '残る')] });
+  const names = (L) => L.transactions.map((t) => t.description).sort();
+  const want = ['2件が1件に', '期間外', '残る', '残る', '連携切れ'].sort();
+  const L = buildLedger([history, d1, d2], emptyUserState());
+  assert.deepEqual(names(L), want);
+  assert.equal(L.log.filter((l) => /集計から外しました/.test(l.message)).length, 2);
+  assert.deepEqual(names(buildLedger([d3, d2, history, d1], emptyUserState())), [...want, '残る'].sort());
+});
+
+test('日次ファイル：明細が0件になった口座も、同じ日の残高にあれば（連携が続いていれば）外す', () => {
+  const d1 = at('mf-transactions-2030-03-10.json', 0, { transactions: [mfTx('2030-03-01', 100, 'A', '食費', '銀行'), mfTx('2030-03-05', 900, 'カード払い'), mfTx('2030-03-09', 100, 'A', '食費', '銀行')] });
+  const d2 = at('mf-transactions-2030-03-11.json', 1, { transactions: [mfTx('2030-03-01', 100, 'A', '食費', '銀行'), mfTx('2030-03-05', 900, '通販の明細', '食費', '通販'), mfTx('2030-03-09', 100, 'A', '食費', '銀行')] });
+  const bal = (name, account) => at(name, 2, { balances: [{ date: '2030-03-11', categories: [{ name: 'クレジットカード利用残高', amount: -900, accounts: [{ name: account, amount: -900 }] }] }] });
+  const has = (b) => buildLedger([d1, d2, b], emptyUserState()).transactions.some((t) => t.description === 'カード払い');
+  assert.equal(has(bal('mf-balances-2030-03-11.json', 'テストカード')), false);
+  assert.equal(has(bal('mf-balances-2030-03-11.json', '別の口座')), true);
+});
+
+test('日次ファイル：後から取り込んだ日付のないファイルにある行は外さない', () => {
+  const d = at('mf-transactions-2030-03-11.json', 0, { transactions: [mfTx('2030-03-01', 100, 'A'), mfTx('2030-03-09', 100, 'A')] });
+  const yearly = { transactions: [mfTx('2030-03-05', 555, '手入力')] };
+  assert.equal(buildLedger([d, at('mf-2030-transactions.json', 1, yearly)], emptyUserState()).transactions.length, 3);
+  assert.equal(buildLedger([{ ...d, seq: 2 }, at('mf-2030-transactions.json', 1, yearly)], emptyUserState()).transactions.length, 2);
+});
+
+test('折れ線グラフ：横の位置は実際の日付の間隔になり、軸ラベルは重ならない', async () => {
+  const { linePositions, nearestIndex, spacedTicks } = await import('../src/ui/charts.js');
+  const pos = linePositions(4, ['2030-01-01', '2030-01-31', '2030-04-10', '2030-04-11']);
+  assert.deepEqual(pos.map((x) => Math.round(x * 100)), [0, 30, 99, 100]);
+  assert.equal(nearestIndex(pos, 0.4), 1);
+  assert.deepEqual(spacedTicks(pos, ['30/01', '30/01', '30/04', '30/04']), [1, 3]);
+  assert.deepEqual(linePositions(3), [0, 0.5, 1]);
+  assert.deepEqual(linePositions(1, ['2030-01-01']), [0.5]);
+});
