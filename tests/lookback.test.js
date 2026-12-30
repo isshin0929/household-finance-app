@@ -70,26 +70,28 @@ test('ふりかえり：黒字までの額、去年の同じ時期との差、�
   assert.deepEqual([t.oneOffs, t.raw - t.net], [1, 1000000]);
 });
 
-test('支出の比較：同じ月・途中の年・途中の月・内訳のない月・あとからの口座', () => {
+test('支出の比較：前の月・途中の年・途中の月・内訳のない月・あとからの口座', () => {
   const L = sample();
-  const m = B.comparePeriod(L, L.transactions, 'month', '2030-03', 'expense');
+  const m = B.comparePeriod(L, L.transactions, 'month', '2030-01', 'expense');
   assert.equal(m.reason, '');
-  assert.equal(m.than, '去年の3月');
-  // 食費は去年の PayPay の内訳がないので出さず、電気は比べる
-  assert.equal(m.diffs.get('食費'), null);
-  assert.deepEqual(m.blind.includes('食費'), true);
+  assert.equal(m.than, '12月');
   assert.equal(m.diffs.get('水道・光熱費'), 2000);
   assert.equal(m.diffs.get('水道・光熱費::電気代'), 2000);
+  // PayPay の内訳がない月は食費を出さず、電気は比べる
+  const o = B.comparePeriod(L, L.transactions, 'month', '2029-11', 'expense');
+  assert.deepEqual([o.than, o.diffs.get('食費'), o.diffs.get('水道・光熱費'), o.blind.includes('食費')], ['10月', null, 0, true]);
+  const n = B.comparePeriod(L, L.transactions, 'month', '2030-03', 'expense');
+  assert.deepEqual([n.than, n.diffs.get('食費'), n.diffs.get('水道・光熱費'), n.blind], ['2月', 0, 0, []]);
   // 途中の月・記録の始まる前とは比べない
   assert.equal(B.comparePeriod(L, L.transactions, 'month', '2030-12', 'expense').reason, 'partial');
-  assert.equal(B.comparePeriod(L, L.transactions, 'month', '2028-05', 'expense').reason, 'none');
+  assert.equal(B.comparePeriod(L, L.transactions, 'month', '2028-01', 'expense').reason, 'none');
   // 途中の年は11月までどうし（電気 12,000×11 − 10,000×11）
   const y = B.comparePeriod(L, L.transactions, 'year', '2030', 'expense');
   assert.equal(y.than, '去年の同じ時期（11月まで）');
   assert.equal(y.diffs.get('水道・光熱費'), 22000);
   // あとから記録が始まった口座の収入は両方から除く
   const M = sample({ late: true });
-  const i = B.comparePeriod(M, M.transactions, 'month', '2030-05', 'income');
+  const i = B.comparePeriod(M, M.transactions, 'month', '2030-01', 'income');
   assert.equal(i.now, 200000);
   assert.equal(i.late[0].account, 'あとから銀行');
 });

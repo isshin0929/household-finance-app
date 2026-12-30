@@ -1129,9 +1129,6 @@ export function afterRender() {
   }
 }
 
-/** 目標を超えた光を出したカテゴリ（同じ期間で何度も光らせない） @type {Set<string>} */
-const flashed = new Set();
-
 /** @param {Ctx} ctx */
 function analysis(ctx) {
   if (!ctx.state.files.length) return empty(ctx);
@@ -1153,7 +1150,7 @@ function analysis(ctx) {
   const recent = tAll.slice(Math.max(0, end - (trendScale === 'month' ? 12 : 100)), end + 1);
   const cats = categoryBreakdown(txs, P, mode);
   const total = cats.reduce((s, c) => s + c.value, 0);
-  // 去年の同じ月（年なら前の年）との比較
+  // 前の月（年なら前の年）との比較
   const cmp = P.scale === 'month' || P.scale === 'year' ? LB.comparePeriod(ctx.state.ledger, txs, P.scale, P.key, mode) : null;
   const canCompare = !!cmp && !cmp.reason;
   /** 増減額。支出が増えた・収入が減ったときは注意の色。 @param {string} key */
@@ -1165,7 +1162,7 @@ function analysis(ctx) {
     return h('span', { class: `cat-diff ${d > 0 === (mode === 'expense') ? 'up' : 'down'}` }, `${d > 0 ? '▲' : '▼'} ${formatYen(Math.abs(d))}`);
   };
   const byChange = canCompare && catSort === 'change';
-  // 増えた順では、去年だけあった分類（今年は0円）も減った側に出す
+  // 差の表示では、前の期間だけあった分類（今は0円）も減った側に出す
   const gone = byChange ? [...cmp.diffs].filter(([k, d]) => !k.includes('::') && (d ?? 0) < 0 && !cats.some((c) => c.name === k)).map(([name]) => ({ name, value: 0, subs: /** @type {{name: string, value: number}[]} */ ([]) })) : [];
   const rows = byChange ? [...cats, ...gone].sort((a, b) => (cmp.diffs.get(b.name) ?? -Infinity) - (cmp.diffs.get(a.name) ?? -Infinity)) : cats;
   const topValue = Math.max(1, ...cats.map((c) => c.value));
@@ -1173,20 +1170,14 @@ function analysis(ctx) {
   const factor = P.scale === 'month' ? 1 : P.scale === 'year' ? 12 : 0;
   const budgets = ctx.state.budgets;
   const target = (/** @type {string} */ key) => (mode === 'expense' && factor && budgets[key] > 0 ? budgets[key] * factor : 0);
-  /** 目標の進み具合（細い線）と残り・超過。 @param {string} key @param {number} value @param {number} goal */
-  const goalLine = (key, value, goal) => {
-    if (!goal) return null;
-    const rate = value / goal;
-    const fk = `${P.scale}:${P.key}:${key}`;
-    const flash = rate > 1 && !flashed.has(fk);
-    if (flash) flashed.add(fk);
-    return h(
-      'span',
-      { class: `goal ${rate > 1 ? 'over' : rate >= 0.8 ? 'near' : ''}${flash ? ' flash' : ''}` },
-      // 超えたときは棒全体を使った額とし、目標までと超えた分を色で分ける
-      h('span', { class: 'goal-bar' }, h('span', { class: 'goal-fill', style: { width: `${rate > 1 ? 100 / rate : rate * 100}%` } }), rate > 1 ? h('span', { class: 'goal-excess' }) : null),
-      h('span', { class: 'goal-text' }, h('span', null, `目標 ${formatYen(goal)}`), h('strong', null, rate > 1 ? `${formatYen(value - goal)} 超過` : `残り ${formatYen(goal - value)}`)),
-    );
+  /** 棒（長さ＝金額。目標を超えた分だけ赤）と、超えた額。 @param {number} value @param {number} goal */
+  const amountBar = (value, goal) => {
+    const over = goal && value > goal ? value - goal : 0;
+    return [
+      h('span', { class: 'cat-bar' }, h('i', { style: { width: `${(Math.max(0, value - over) / topValue) * 100}%` } }), over ? h('i', { class: 'over', style: { width: `${(over / topValue) * 100}%` } }) : null),
+      goal ? h('span', { class: 'visually-hidden' }, `目標 ${formatYen(goal)}`) : null,
+      over ? h('span', { class: 'cat-over' }, `${formatYen(over)} 超過`) : null,
+    ];
   };
   /** @type {Record<string, string>} */
   const range = cash ? { from: P.from, to: P.to, source: 'mf' } : { from: P.from, to: P.to };
@@ -1260,14 +1251,13 @@ function analysis(ctx) {
         null,
         h(
           'button',
-          { class: `cat-row main ${g && c.value > g ? 'over' : ''}`, 'data-cat': c.name, 'aria-expanded': String(open), disabled: !c.subs.length, onclick: () => { open ? openCats.delete(c.name) : openCats.add(c.name); drawRows(); /** @type {HTMLElement|null} */ (listEl.querySelector(`[data-cat="${CSS.escape(c.name)}"]`))?.focus({ preventScroll: true }); } },
-          h('span', { class: 'cat-name' }, c.name, h('small', null, c.value && total ? `${Math.round((c.value / total) * 100)}%` : '')),
+          { class: `cat-row main ${byChange ? 'change' : ''}`, 'data-cat': c.name, 'aria-expanded': String(open), disabled: !c.subs.length, onclick: () => { open ? openCats.delete(c.name) : openCats.add(c.name); drawRows(); /** @type {HTMLElement|null} */ (listEl.querySelector(`[data-cat="${CSS.escape(c.name)}"]`))?.focus({ preventScroll: true }); } },
+          h('span', { class: 'cat-name' }, c.name),
+          // 並び順に合わせて、金額か増減のどちらかだけを大きく出す
+          byChange ? diffOf(c.name) : null,
           h('span', { class: 'money' }, formatYen(c.value)),
-          // 目標があるときは、棒を目標に対する進み具合の1本にする
-          g ? null : h('span', { class: 'cat-bar' }, h('i', { style: { width: `${(c.value / topValue) * 100}%`, background: categoryColor(c.name) } })),
-          diffOf(c.name),
+          byChange ? null : amountBar(c.value, g),
           icon('chevron'),
-          goalLine(c.name, c.value, g),
         ),
         open
           ? h(
@@ -1276,7 +1266,7 @@ function analysis(ctx) {
               c.subs.map((s) => {
                 const key = budgetKey(c.name, s.name);
                 const sg = target(key);
-                return h('li', null, h('a', { class: `cat-row ${sg && s.value > sg ? 'over' : ''}`, 'data-cat': key, ...catLink(c.name, s.name) }, h('span', { class: 'cat-name' }, s.name), h('span', { class: 'money' }, formatYen(s.value)), diffOf(key), goalLine(key, s.value, sg)));
+                return h('li', null, h('a', { class: 'cat-row', 'data-cat': key, ...catLink(c.name, s.name) }, h('span', { class: 'cat-name' }, s.name), byChange ? diffOf(key) : [h('span', { class: 'money' }, formatYen(s.value)), ...amountBar(s.value, sg)]));
               }),
               h('li', null, h('a', { class: 'cat-all', ...catLink(c.name, undefined) }, `${c.name}の明細をすべて見る`)),
             )
@@ -1315,12 +1305,12 @@ function analysis(ctx) {
               'div',
               { class: 'cat-head' },
               canCompare
-                ? h('div', { class: 'seg', role: 'group', 'aria-label': '並び順' }, /** @type {['amount'|'change', string][]} */ ([['amount', '金額順'], ['change', mode === 'expense' ? '増えた順' : '増減順']]).map(([k, text]) => h('button', { class: catSort === k ? 'on' : null, 'aria-pressed': String(catSort === k), onclick: () => { catSort = k; ctx.render(); } }, text)))
+                ? h('div', { class: 'seg', role: 'group', 'aria-label': '表示' }, /** @type {['amount'|'change', string][]} */ ([['amount', '金額'], ['change', P.scale === 'month' ? '前月との差' : '前年との差']]).map(([k, text]) => h('button', { class: catSort === k ? 'on' : null, 'aria-pressed': String(catSort === k), onclick: () => { catSort = k; ctx.render(); } }, text)))
                 : h('span', null),
-              mode === 'expense' ? h('a', { class: 'goal-link', href: '#/budget' }, '目標設定') : null,
+              mode === 'expense' ? h('a', { class: 'goal-link', href: '#/budget' }, '目標') : null,
               allBtn,
             ),
-            canCompare ? h('p', { class: 'hint' }, `▲▼ ${cmp.than}との差${cmp.blind.length ? '　— は比較できない費目' : ''}`) : null,
+            byChange && (P.scale === 'year' || cmp.blind.length) ? h('p', { class: 'hint' }, [P.scale === 'year' ? `${cmp.than}との差` : '', cmp.blind.length ? '— は比較できない費目' : ''].filter(Boolean).join('　')) : null,
             listEl,
           ]
         : h('p', { class: 'hint' }, `${P.label}の${mode === 'expense' ? '支出' : '収入'}はありません。`),

@@ -6,7 +6,7 @@
  * - 途中から記録が始まった口座がある年の収支
  */
 import { expenseOf, incomeOf, isCashflow, oneOffTotals } from './analytics.js';
-import { monthOf } from './util.js';
+import { addMonths, monthOf } from './util.js';
 
 /** @typedef {import('./ledger.js').Tx} Tx */
 /** @typedef {import('./ledger.js').Ledger} Ledger */
@@ -230,7 +230,7 @@ export function yearSummary(L, txs, year) {
 }
 
 /**
- * 支出（収入）を、月なら去年の同じ月、年なら前の年と比べる。途中の年は、明細がそろっている月までどうしで比べる。
+ * 支出（収入）を、月なら前の月、年なら前の年と比べる。途中の年は、明細がそろっている月までどうしで比べる。
  * 途中の月・記録のない期間とは比べない。比べる相手の時点で記録がなかった口座は両方から除く。
  * @param {Ledger} L @param {Tx[]} txs @param {'month'|'year'} scale @param {string} key  YYYY-MM / YYYY
  * @param {'expense'|'income'} mode
@@ -241,11 +241,11 @@ export function comparePeriod(L, txs, scale, key, mode) {
   const prevYear = String(Number(year) - 1);
   const months = scale === 'year' ? monthsIn(L, year) : 0;
   const cur = scale === 'year' ? span(year, 1, months) : { from: `${key}-01`, to: lastDay(key) };
-  const old = scale === 'year' ? span(prevYear, 1, months) : { from: `${prevYear}${key.slice(4)}-01`, to: lastDay(`${prevYear}${key.slice(4)}`) };
+  const old = scale === 'year' ? span(prevYear, 1, months) : { from: `${addMonths(key, -1)}-01`, to: lastDay(addMonths(key, -1)) };
   const none = (/** @type {'partial'|'none'} */ reason) => ({ reason, last, than: '', now: 0, prev: 0, late: /** @type {{account: string, since: string}[]} */ ([]), diffs: /** @type {Map<string, number|null>} */ (new Map()), blind: /** @type {string[]} */ ([]) });
   if (!last || cur.from > lastDay(last)) return none('partial');
   if (old.from < monthOf(L.coverage.mf?.from ?? txs[txs.length - 1].date) + '-01') return none('none');
-  const late = lateAccounts(txs, prevYear).filter((a) => a.since > old.from.slice(0, 7) && a.since <= cur.to.slice(0, 7));
+  const late = lateAccounts(txs, old.from.slice(0, 4)).filter((a) => a.since > old.from.slice(0, 7) && a.since <= cur.to.slice(0, 7));
   const names = new Set(late.map((a) => a.account));
   const value = mode === 'expense' ? expenseOf : incomeOf;
   /** 分類（大分類、大分類::中分類）ごとの [今, 前] @type {Map<string, [number, number]>} */
@@ -291,6 +291,6 @@ export function comparePeriod(L, txs, scale, key, mode) {
   /** @type {Map<string, number|null>} */
   const diffs = new Map([...m].map(([k, [a, b]]) => [k, hidden.has(k) ? null : a - b]));
   const blind = [...m.keys()].filter((k) => !k.includes('::') && hidden.has(k));
-  const than = scale === 'month' ? `去年の${Number(key.slice(5))}月` : months < 12 ? `去年の同じ時期（${months}月まで）` : '前の年';
+  const than = scale === 'month' ? `${Number(old.from.slice(5, 7))}月` : months < 12 ? `去年の同じ時期（${months}月まで）` : '前の年';
   return { reason: /** @type {''|'partial'|'none'} */ (''), last, than, now, prev, late, diffs, blind };
 }
