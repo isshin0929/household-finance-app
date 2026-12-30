@@ -47,3 +47,16 @@ test('お店：毎月通う店は固定費として外さず、月1回の同額�
   assert.deepEqual([...new Set(storeTx(list, ALL).map((t) => t.merchant))], ['テスト雑貨']);
   assert.deepEqual([...new Set(storeTx(list, { ...ALL, bills: true }).map((t) => t.merchant))], ['テスト雑貨', 'テスト会費']);
 });
+
+test('お店の分類をまとめて変える：書き方の違う取引先もそろえ、1件だけの指定は残し、自動にも戻せる', async () => {
+  const { emptyUserState, withStoreCategory } = await import('../src/core/ledger.js');
+  const { lookupDict } = await import('../src/core/categorize.js');
+  const rows = [pp('テストマート - 東店', 1000), tx('楽天SP テストマートアプリ', 500)];
+  const u0 = { ...emptyUserState(), overrides: { [rows[0].id]: { category: '趣味・娯楽', subcategory: '本' } } };
+  const cat = { category: '日用品', subcategory: '日用品' };
+  const u = withStoreCategory(u0, rows, cat);
+  for (const t of rows) assert.equal(lookupDict(u.dict, t.merchant)?.category, '日用品');
+  assert.deepEqual(u.overrides, u0.overrides);
+  assert.deepEqual(withStoreCategory(u, rows, null).dict, {});
+  assert.deepEqual(u0.dict, {});
+});

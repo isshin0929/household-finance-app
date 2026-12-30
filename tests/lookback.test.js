@@ -66,7 +66,7 @@ test('ふりかえり：黒字までの額、去年の同じ時期との差、�
   const M = sample({ late: true, oneOff: true });
   const t = B.yearSummary(M, M.transactions, '2030');
   assert.deepEqual(t.late, [{ account: 'あとから銀行', since: '2030-01' }]);
-  assert.equal(t.versus, '前からある口座だけで比べると、去年の同じ時期より4.4万円良い結果です。');
+  assert.equal(t.versus, '去年の同じ時期より4.4万円良い結果です。');
   assert.deepEqual([t.oneOffs, t.raw - t.net], [1, 1000000]);
 });
 
@@ -110,4 +110,62 @@ test('ふりかえり：季節の棒の内訳は、棒の合計と一致し、�
   assert.deepEqual([f.years, f.totals], [['2030'], [72000]]);
   assert.deepEqual(f.subs.map((x) => [x.name, x.values[0]]), [['食料品', 60000], ['外食', 12000]]);
   assert.equal(f.subcategory, '');
+});
+
+/** 月の収支を決めて作る帳簿（すべて架空）。 @param {Record<string, number>} nets  YYYY-MM → 収支 */
+function book(nets, extra = []) {
+  const rows = [...extra];
+  for (const [ym, v] of Object.entries(nets)) rows.push(tx(`${ym}-01`, 100000, '収入', '給与', 'income'), tx(`${ym}-28`, 100000 - v, '住宅', '家賃・地代'));
+  const end = Object.keys(nets).sort().at(-1);
+  rows.push(tx(`${end}-31`, 1, 'その他', '雑費'));
+  return buildLedger([file('mf.json', JSON.stringify({ currency: 'JPY', transactions: rows }), 0)], emptyUserState());
+}
+const flat = (year, v, months = 12) => Object.fromEntries(Array.from({ length: months }, (_, i) => [`${year}-${p2(i + 1)}`, v]));
+
+test('黒字ペース：年末は来年の目標、途中の年は残りの月で必要な額と見通し', () => {
+  const y = book(flat(2030, -10000));
+  const a = B.blackPace(y, y.transactions);
+  assert.deepEqual([a.target, a.baseLabel, a.months, Math.round(a.need), a.progress], ['2031', '2030年', 0, 10000, 0]);
+  // 3月まで月4000円良くなった：残り9か月は去年のままなら (−6000×3 − 10000×9)、このペースなら −6000×12
+  const L = book({ ...flat(2030, -10000), ...flat(2031, -6000, 3) });
+  const b = B.blackPace(L, L.transactions);
+  assert.deepEqual([b.target, b.months, b.left, Math.round(b.need)], ['2031', 3, 9, 12000]);
+  assert.ok(Math.abs(b.forecast + 72000) < 10);
+  assert.ok(Math.abs(b.progress - 0.4) < 0.01);
+  // 1年分の記録がないときは出さない
+  const s = book(flat(2030, -10000, 5));
+  assert.equal(B.blackPace(s, s.transactions), null);
+});
+
+test('黒字ペース：もう払わない支出は元の年からだけ除く', () => {
+  const L = book({ ...flat(2030, -10000), ...flat(2031, -10000, 3) }, [tx('2030-08-10', 60000, '自動車', '車検', 'expense', 'サンプル銀行', 'テスト車検')]);
+  const t = L.transactions.find((x) => x.description === 'テスト車検');
+  const a = B.blackPace(L, L.transactions);
+  assert.ok(a.candidates.includes(t));
+  assert.ok(!a.candidates.some((x) => x.subcategory === '家賃・地代'));
+  const b = B.blackPace(L, L.transactions, { [t.id]: 'yes' });
+  assert.equal(Math.round(b.base - a.base), 60000);
+  assert.deepEqual(b.ended, { count: 1, total: 60000 });
+});
+
+test('固定費の変化：始まった・値上がり・止まったを、途中の月で誤らずに出す', () => {
+  const monthsOf = (from, to) => { const out = []; for (let m = from; m <= to; m++) out.push(`${2030 + Math.floor((m - 1) / 12)}-${p2(((m - 1) % 12) + 1)}`); return out; };
+  const pay = (name, from, to, amount) => monthsOf(from, to).map((m, i) => tx(`${m}-10`, typeof amount === 'function' ? amount(i) : amount, '趣味・娯楽', '会費', 'expense', 'サンプル銀行', name));
+  const make = (last, extra) => {
+    const rows = [...pay('ずっと同じ', 1, last, 3000), ...extra, tx(`${monthsOf(last, last)[0]}-20`, 500, '食費', '食料品')];
+    return buildLedger([file('mf.json', JSON.stringify({ currency: 'JPY', transactions: rows }), 0)], emptyUserState());
+  };
+  // 12か月目は20日まで（途中）。そろっているのは11か月目まで
+  const L = make(12, [
+    ...pay('あたらしい', 10, 12, 2000), ...pay('ねあがり', 1, 12, (i) => (i < 10 ? 1000 : 1200)), ...pay('とまった', 1, 9, 5000),
+    ...pay('今月まだ', 1, 11, 4000), ...pay('ばらばら', 1, 12, (i) => 3000 + i * 700), ...pay('まとめ払い', 1, 12, (i) => (i < 11 ? 1000 : 9000)),
+    ...pay('三回だけ', 7, 9, 1300),
+    ...pay('分類がえ', 1, 9, 2600).map((x) => ({ ...x, category: '現金・カード', subcategory: 'カード引き落とし' })), ...pay('分類がえ', 10, 12, 2600),
+    ...pay('口座がえ', 1, 10, 2500), ...pay('口座がえ', 11, 12, 2500).map((x) => ({ ...x, account: { institution_name: 'べつの銀行', name: 'べつの銀行' } })), tx('2030-01-15', 500, '食費', '食料品', 'expense', 'べつの銀行'),
+  ]);
+  const r = B.fixedChanges(L);
+  assert.deepEqual(r.map((x) => [x.type, x.name, x.before, x.amount, x.month]), [
+    ['started', 'あたらしい', 0, 2000, '2030-10'], ['raised', 'ねあがり', 1000, 1200, '2030-11'], ['stopped', 'とまった', 0, 5000, '2030-09'],
+  ]);
+  assert.equal(B.fixedChanges(L, { [r[0].key]: 'exclude' }).length, 2);
 });

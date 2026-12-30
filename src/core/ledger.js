@@ -5,7 +5,7 @@
  */
 import { cardPayments, selfTransferPairs } from './transfers.js';
 import { parseFile, splitPaymentMethod } from './parse.js';
-import { POINT_CAT, TRANSFER_CAT, UNCATEGORIZED, lookupDict, ruleCategory } from './categorize.js';
+import { POINT_CAT, TRANSFER_CAT, UNCATEGORIZED, dictKeysFor, learnKeyFor, lookupDict, ruleCategory } from './categorize.js';
 import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
 
 /**
@@ -29,6 +29,7 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  * @property {Record<string, 'transfer'|'expense'>} kindOverrides  明細ID → 種別の手動指定（要確認の解消。expense は「振替にせず集計に残す」）
  * @property {Record<string, string>} memos                       明細ID → メモ
  * @property {Record<string, 'include'|'exclude'>} [fixedOverrides]  固定費の手動指定（取引先キー → 含める／外す）
+ * @property {Record<string, 'yes'>} [endedCosts]  明細ID → もう払わない支出（黒字ペースの計算だけで除く）
  * @property {Record<string, 'yes'|'no'>} [oneOffs]  明細ID → 一度きり（yes）／ふだんの収支（no＝候補から外す）
  * @property {Record<string, string>} [storeAliases]  お店ランキングでまとめる指定（店のキー → まとめ先のキー）
  *
@@ -102,7 +103,7 @@ export const REFUND_WINDOW_DAYS = 120;
 
 /** @returns {UserState} */
 export function emptyUserState() {
-  return { dict: {}, overrides: {}, links: [], kindOverrides: {}, memos: {}, fixedOverrides: {}, oneOffs: {}, storeAliases: {} };
+  return { dict: {}, overrides: {}, links: [], kindOverrides: {}, memos: {}, fixedOverrides: {}, oneOffs: {}, endedCosts: {}, storeAliases: {} };
 }
 
 /**
@@ -694,4 +695,19 @@ export function withCategoryEdit(u, t, cat, scope, learnKeyFor) {
     delete next.overrides[t.id];
   }
   return next;
+}
+
+/**
+ * お店の明細すべての分類をそろえる（null なら学習した分類を消して自動に戻す）。「この明細だけ変更」した指定は残す。
+ * @param {UserState} u @param {Tx[]} rows  そのお店の全期間の明細 @param {{category: string, subcategory: string}|null} cat
+ * @returns {UserState}
+ */
+export function withStoreCategory(u, rows, cat) {
+  const dict = { ...u.dict };
+  for (const m of new Set(rows.map((t) => t.merchant))) for (const k of dictKeysFor(m)) delete dict[k];
+  if (cat) {
+    const updatedAt = new Date().toISOString();
+    for (const t of rows) dict[learnKeyFor(t.merchant)] = { ...cat, updatedAt };
+  }
+  return { ...u, dict };
 }

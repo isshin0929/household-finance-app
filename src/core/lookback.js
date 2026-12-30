@@ -5,7 +5,7 @@
  * - PayPay の内訳がない月（カードの引き落とし額しか分からない月）を含む費目
  * - 途中から記録が始まった口座がある年の収支
  */
-import { expenseOf, incomeOf, isCashflow, oneOffTotals } from './analytics.js';
+import { expenseOf, FIXED_MIN_AMOUNT, fixedCostKey, fixedKeyOf, incomeOf, isCashflow, oneOffTotals } from './analytics.js';
 import { addMonths, chainName, monthOf } from './util.js';
 
 /** @typedef {import('./ledger.js').Tx} Tx */
@@ -269,7 +269,7 @@ export function yearSummary(L, txs, year) {
     const names = new Set(late.map((a) => a.account));
     const same = txs.filter((t) => t.source !== 'mf' || !names.has(t.account));
     const d = yearNet(L, same, year).net - yearNet(L, same, prevYear, cur.months).net;
-    const than = `${late.length ? '前からある口座だけで比べると、' : ''}${left ? '去年の同じ時期' : '前の年'}`;
+    const than = left ? '去年の同じ時期' : '前の年';
     versus = Math.abs(d) < 1000 ? `${than}とほぼ同じです。` : `${than}より${man(d)}${d > 0 ? '良い' : '悪い'}結果です。`;
   }
   return { ...cur, goal, versus, late: hasPrev ? late : [] };
@@ -339,4 +339,129 @@ export function comparePeriod(L, txs, scale, key, mode) {
   const blind = [...m.keys()].filter((k) => !k.includes('::') && hidden.has(k));
   const than = scale === 'month' ? `${Number(old.from.slice(5, 7))}月` : months < 12 ? `去年の同じ時期（${months}月まで）` : '前の年';
   return { reason: /** @type {''|'partial'|'none'} */ (''), last, than, now, prev, late, diffs, blind };
+}
+
+/** もう払わない支出の候補に出す金額の下限 */
+const ENDED_MIN = 30000;
+
+/**
+ * 黒字までのペース。11月分までそろったら来年の、それまでは今年の黒字を目指す。
+ * 比べる元（base）は、今年なら前の年、来年なら直近12か月。1年分の記録がなければ null。
+ * @param {Ledger} L @param {Tx[]} txs @param {Record<string, 'yes'>} [ended]  もう払わない支出（元の年からだけ除く）
+ */
+export function blackPace(L, txs, ended = {}) {
+  const last = lastFullMonth(L);
+  if (!last) return null;
+  const n = Number(last.slice(5));
+  const next = n >= 11;
+  const target = String(Number(last.slice(0, 4)) + (next ? 1 : 0));
+  const prev = String(Number(target) - 1);
+  const r = next ? { from: `${addMonths(last, -11)}-01`, to: lastDay(last) } : span(prev, 1, 12);
+  if (monthOf(r.from) < monthOf(L.coverage.mf?.from ?? txs[txs.length - 1].date)) return null;
+  const list = txs.filter((t) => !(ended[t.id] === 'yes' && t.date <= r.to));
+  const net = (/** @type {Tx[]} */ xs, /** @type {{from: string, to: string}} */ p) => xs.reduce((a, t) => (isCashflow(t) && within(t, p) ? a + incomeOf(t) - expenseOf(t) : a), 0) - oneOffTotals(xs, p).net;
+  const base = net(list, r);
+  const months = next ? 0 : n;
+  const left = 12 - months;
+  // 残りの月が元の年と同じだった場合の年間収支
+  let same = base;
+  let forecast = base;
+  if (months) {
+    const cur = span(target, 1, months);
+    same = net(list, cur) + net(list, span(prev, months + 1, 12));
+    // 途中から記録が始まった口座は、良くなったように見えるので伸びの計算から除く
+    const names = new Set(lateAccounts(txs, prev).map((a) => a.account));
+    const old = list.filter((t) => t.source !== 'mf' || !names.has(t.account));
+    const gain = (net(old, cur) - net(old, span(prev, 1, months))) / months;
+    // 1〜2か月分だけで1年を見通すとぶれるので、3か月分そろってから伸びを延ばす
+    forecast = months >= 3 ? same + gain * left : same;
+  }
+  /** @type {Map<string, Set<string>>} */
+  const seen = new Map();
+  for (const t of txs) if (t.kind === 'expense' && within(t, r)) seen.set(fixedKeyOf(t), (seen.get(fixedKeyOf(t)) ?? new Set()).add(monthOf(t.date)));
+  const inBase = txs.filter((t) => t.kind === 'expense' && isCashflow(t) && !t.oneOff && t.category !== '現金・カード' && within(t, r));
+  const marked = inBase.filter((t) => ended[t.id] === 'yes');
+  return {
+    target,
+    baseLabel: next && n < 12 ? 'この1年' : `${prev}年`,
+    base,
+    months,
+    left,
+    need: Math.max(0, -same) / left,
+    forecast,
+    progress: forecast >= 0 ? 1 : base < 0 ? Math.max(0, (forecast - base) / -base) : 0,
+    ended: { count: marked.length, total: marked.reduce((a, t) => a + expenseOf(t), 0) },
+    // 毎月のように出ていく支出は候補にしない
+    candidates: inBase.filter((t) => ended[t.id] === 'yes' || (expenseOf(t) >= ENDED_MIN && (seen.get(fixedKeyOf(t))?.size ?? 0) <= 3)).sort((a, b) => expenseOf(b) - expenseOf(a)).slice(0, 30),
+  };
+}
+
+/** ほぼ同じ金額（2%以内） @param {number} a @param {number} b */
+const close = (a, b) => Math.abs(a - b) <= Math.max(a, b) * 0.02;
+
+/**
+ * 直近3か月の固定費の変化（月1回・同額の支払いだけを見る）。
+ * 金額が毎月変わるもの・食費・光熱費・送金は、買い物や使用量の増減と区別できないので出さない。
+ * @param {Ledger} L @param {Record<string, 'include'|'exclude'>} [overrides]
+ * @returns {{type: 'started'|'raised'|'stopped', key: string, name: string, amount: number, before: number, month: string}[]}
+ */
+export function fixedChanges(L, overrides = {}) {
+  const last = lastFullMonth(L);
+  if (!last) return [];
+  const from = addMonths(last, -2);
+  const end = L.coverage.mf?.to ?? L.transactions[0].date;
+  /** 口座ごとの最初と最後の明細 @type {Map<string, [string, string]>} */
+  const active = new Map();
+  /** @type {Map<string, Tx[]>} */
+  const groups = new Map();
+  for (const t of L.transactions) {
+    const a = active.get(t.account) ?? [t.date, t.date];
+    active.set(t.account, [t.date < a[0] ? t.date : a[0], t.date > a[1] ? t.date : a[1]]);
+    if (t.kind !== 'expense' || !isCashflow(t) || t.oneOff) continue;
+    // 引き落とし口座を変えただけのものを、始まった・止まったと数えないよう、口座は分けない
+    const m = fixedCostKey(t.merchant);
+    groups.set(m, [...(groups.get(m) ?? []), t]);
+  }
+  /** @type {ReturnType<typeof fixedChanges>} */
+  const out = [];
+  for (const g of groups.values()) {
+    const rows = [...g].sort((a, b) => (a.date < b.date ? -1 : 1));
+    const newest = rows[rows.length - 1];
+    const lastMonth = monthOf(newest.date);
+    if (lastMonth < addMonths(last, -3)) continue;
+    // 分類は途中で変わることがあるので、いちばん新しい明細で決める
+    const key = fixedKeyOf(newest);
+    if (overrides[key] === 'exclude') continue;
+    if (overrides[key] !== 'include' && (newest.category === '食費' || newest.category === '水道・光熱費' || newest.category === '現金・カード' || newest.subcategory === '個人への送金' || /^ETCカード/.test(newest.merchant))) continue;
+    /** @type {Map<string, number[]>} */
+    const per = new Map();
+    for (const t of rows) per.set(monthOf(t.date), [...(per.get(monthOf(t.date)) ?? []), expenseOf(t)]);
+    const ms = [...per].filter(([m]) => m >= addMonths(lastMonth, -12));
+    if (ms.filter(([, v]) => v.length === 1).length < ms.length * 0.8) continue;
+    const v = ms.map(([month, xs]) => ({ month, amount: xs.reduce((a, b) => a + b, 0) }));
+    // いちばん新しい金額が、何か月続いているか
+    const run = (/** @type {number} */ i) => {
+      let j = i;
+      while (j > 0 && v[j - 1].month === addMonths(v[j].month, -1) && close(v[j - 1].amount, v[i].amount)) j--;
+      return j;
+    };
+    const i = v.length - 1;
+    const j = run(i);
+    const amount = v[i].amount;
+    if (amount < FIXED_MIN_AMOUNT) continue;
+    const [open, seen] = /** @type {[string, string]} */ (active.get(newest.account));
+    const item = { key, name: chainName(newest.merchant), amount, before: 0 };
+    const days = (Date.parse(end) - Date.parse(newest.date)) / 86400000;
+    if (lastMonth < last && i - j >= 3 && days > 40 && seen > newest.date) out.push({ type: 'stopped', ...item, month: lastMonth });
+    else if (lastMonth < last) continue;
+    // 記録が始まったばかりの口座の支払いは、新しい固定費とは限らない
+    else if (j === 0 && per.size === v.length && i >= 1 && v[0].month >= from && monthOf(open) < v[0].month) out.push({ type: 'started', ...item, month: v[0].month });
+    else if (j > 0 && v[j].month >= from && v[j - 1].month === addMonths(v[j].month, -1) && j - 1 - run(j - 1) >= 2) {
+      const before = v[j - 1].amount;
+      // 1か月だけの大きな増加は、まとめ払いかもしれないので次の月まで待つ
+      if (amount - before >= 100 && amount > before && !close(amount, before) && (i > j || amount <= before * 1.5)) out.push({ type: 'raised', ...item, before, month: v[j].month });
+    }
+  }
+  const order = { started: 0, raised: 1, stopped: 2 };
+  return out.sort((a, b) => order[a.type] - order[b.type] || b.amount - a.amount);
 }

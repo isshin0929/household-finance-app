@@ -8,7 +8,7 @@ import {
   accountChanges, accountGroups, assetBreakdown, assetSeries, budgetKey, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, staleAccounts, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, incomeOf, filterTx, fixedCostPlan, fixedKeyOf, fixedMonthly, FIXED_MIN_AMOUNT, ONE_OFF_MIN, latestAccounts, monthly, oneOffCandidates, oneOffTotals, paypayAnalysis, pointSummary,
 } from '../core/analytics.js';
 import { learnKeyFor } from '../core/categorize.js';
-import { withCategoryEdit } from '../core/ledger.js';
+import { withCategoryEdit, withStoreCategory } from '../core/ledger.js';
 import { toCsv } from '../core/csv.js';
 import { aiReport } from '../core/ai-export.js';
 import * as LB from '../core/lookback.js';
@@ -149,13 +149,16 @@ function lookback(ctx) {
   // 1. 収支
   const S = LB.yearSummary(L, txs, year);
   const cands = S.oneOffs ? 0 : oneOffCandidates(txs, ctx.state.user.oneOffs ?? {}).filter((t) => t.date.startsWith(year)).length;
+  // 今年を見ているときだけ、黒字までのペースと固定費の変化を出す
+  const pace = year === years[0] ? LB.blackPace(L, txs, ctx.state.user.endedCosts) : null;
+  const news = year === years[0] ? LB.fixedChanges(L, ctx.state.user.fixedOverrides) : [];
   const netCard = h(
     'section',
     { class: 'card' },
     h('p', { class: 'kicker' }, `${thisYear}の収支${until ? `（${until}）` : ''}`),
     h('p', { class: 'big-number' }, signedMan(S.net), h('small', null, '万円')),
-    h('p', { class: 'lead' }, S.goal, S.versus),
-    S.late.length ? h('p', { class: 'hint' }, `${S.late.map((a) => `${a.account}（${Number(a.since.slice(0, 4))}年${Number(a.since.slice(5))}月から）`).join('、')}は${lastYear}の記録がそろっていないため、比較から除いています。`) : null,
+    h('p', { class: 'lead' }, pace ? null : S.goal, S.versus),
+    S.late.length ? h('p', { class: 'hint' }, `${lastYear}の記録がない${S.late.map((a) => a.account).join('、')}は、除いて比べています。`) : null,
     S.oneOffs || cands
       ? h('a', { class: 'row-link', href: `#/oneoff?y=${year}` }, h('span', null, S.oneOffs ? `一度きりの${S.oneOffs}件を除いた額` : `一度きりかもしれない入出金が${cands}件`), h('span', { class: 'row-value' }, S.oneOffs ? `そのままなら ${signedMan(S.raw)}` : '確認する', icon('chevron')))
       : null,
@@ -195,22 +198,24 @@ function lookback(ctx) {
         h('h2', null, LB.costHeadline(costs)),
         legend([{ name: `${thisYear}の月平均`, color: 'var(--now)' }, { name: months < 12 ? '去年の同じ時期' : '前の年', color: 'var(--old)' }]),
         h('ul', { class: 'cost-list' }, costs.map(costRow)),
-        blind.length ? h('p', { class: 'hint' }, `${blind.join('・')}は、前の年にPayPayの内訳がない月があるため比べていません。`) : null,
+        news.length ? h('a', { class: 'row-link', href: '#/fixed' }, h('span', null, '固定費の変化'), h('span', { class: 'row-value' }, `${news.length}件`, icon('chevron'))) : null,
+        blind.length ? h('p', { class: 'hint' }, `「—」は、${lastYear}のPayPayの内訳がない費目です。`) : null,
       )
     : null;
 
   // 3. 同じ季節
   const Z = LB.seasonCosts(L, txs, year, seasonKey);
+  const seasonNote = [Z.values[2].some((v) => v?.partial) ? `薄い棒は${months}月まで。` : '', Z.hidden ? '棒がない季節は、PayPayの内訳がありません。' : ''].join('');
   const seasonCard = h(
     'section',
     { class: 'card', id: 'season' },
-    h('p', { class: 'kicker' }, '同じ季節で比べる'),
+    h('p', { class: 'kicker' }, '同じ季節で比べる（万円）'),
     h('h2', null, LB.seasonHeadline(Z).replaceAll('去年', lastYear)),
     h('div', { class: 'pills', role: 'group', 'aria-label': '費目', onscroll: (/** @type {Event} */ e) => { pillsX.season = /** @type {HTMLElement} */ (e.currentTarget).scrollLeft; } }, LB.COSTS.filter((x) => x.key === seasonKey || costs.some((k) => k.key === x.key)).map((x) => h('button', { class: x.key === seasonKey ? 'on' : null, 'aria-pressed': String(x.key === seasonKey), onclick: () => pick(x.key, false) }, x.label))),
     legend(Z.years.map((k, i) => ({ name: k, color: `var(--${['older', 'old', 'now'][i]})` })).filter((_, i) => Z.values[i].some(Boolean))),
     seasonChart(Z, (i) => seasonSheet(ctx, txs, Z, i)),
     tableToggle(['季節', ...Z.years], LB.SEASONS.map(([label], i) => [label, ...Z.values.map((v) => { const x = v[i]; return x ? `${man(x.value)}${x.partial ? '（途中）' : ''}` : '—'; })])),
-    h('p', { class: 'hint' }, `単位は万円。棒を押すと内訳が出ます。${Z.values[2].some((v) => v?.partial) ? `薄い棒は${months}月までの途中経過です。` : ''}${Z.hidden ? 'PayPayの内訳がない季節は出していません。' : ''}`),
+    seasonNote ? h('p', { class: 'hint' }, seasonNote) : null,
   );
 
   // 4. 年ごと
@@ -224,7 +229,7 @@ function lookback(ctx) {
     ? h(
         'section',
         { class: 'card' },
-        h('p', { class: 'kicker' }, '年ごとの収支'),
+        h('p', { class: 'kicker' }, '年ごとの収支（万円）'),
         h('h2', null, yearsHeadline),
         h(
           'ul',
@@ -241,7 +246,6 @@ function lookback(ctx) {
             ),
           ),
         ),
-        h('p', { class: 'hint' }, `単位は万円。印を付けた一度きりの入出金を除いています。${nets.some((n) => n.late) ? '「記録に不足あり」の年は、あとから記録が始まった口座があり、そのままは比べられません。' : ''}`),
       )
     : null;
 
@@ -250,7 +254,7 @@ function lookback(ctx) {
     setEnter(dir);
     ctx.go('', { y: years[at - dir] });
   };
-  const body = h('div', { class: 'stack lookback swipe-body' }, netCard, costCard, seasonCard, yearCard);
+  const body = h('div', { class: 'stack lookback swipe-body' }, netCard, pace ? paceCard(ctx, pace) : null, costCard, seasonCard, yearCard);
   const root = h(
     'div',
     { class: 'stack lookback' },
@@ -261,6 +265,45 @@ function lookback(ctx) {
   followSwipe(root, { move: body, canGo: (dir) => !!years[at - dir], onCommit: move });
   if (ctx.clientId()) pullToRefresh(root, () => ctx.syncDrive());
   return root;
+}
+
+/** 固定費の変化の呼び名 @type {['started'|'raised'|'stopped', string][]} */
+const NEWS = [['started', '新しく'], ['raised', '値上がり'], ['stopped', '止まった']];
+
+/** 黒字まで、あと月いくらか。棒は元の年の赤字（左端）から黒字（右端）までのどこまで来たか。 @param {Ctx} ctx @param {NonNullable<ReturnType<typeof LB.blackPace>>} p */
+function paceCard(ctx, p) {
+  const ok = p.forecast >= 0;
+  const now = p.months >= 3 ? '今のペースなら' : `残りが${p.baseLabel}と同じなら`;
+  return h(
+    'section',
+    { class: 'card pace' },
+    h('p', { class: 'kicker' }, `${p.target}年の黒字まで`),
+    p.need > 0
+      ? h('p', { class: 'big-number' }, h('small', null, '月あと'), man(Math.ceil(p.need / 1000) * 1000), h('small', null, '万円'))
+      : h('h2', null, p.months ? '去年と同じように使えば黒字' : `${p.baseLabel}と同じなら黒字`),
+    p.base < 0
+      ? [
+          h('div', { class: `pace-bar ${ok ? 'ok' : ''}`, 'aria-hidden': 'true' }, h('i', { style: { width: `${p.progress * 100}%` } })),
+          h('div', { class: 'pace-ends' }, h('span', null, `${p.baseLabel} ${signedMan(p.base)}`), h('span', null, '黒字')),
+        ]
+      : null,
+    p.months ? h('p', { class: 'lead' }, ok ? `${now}、黒字に届きます。` : `${now}、年間${signedMan(p.forecast)}万円です。`) : null,
+    p.candidates.length ? h('button', { class: 'row-link', onclick: () => endedSheet(ctx, p) }, h('span', null, 'もう払わない支出'), h('span', { class: 'row-value' }, p.ended.count ? `${p.ended.count}件・${man(p.ended.total)}万円を除く` : '選ぶ', icon('chevron'))) : null,
+  );
+}
+
+/** 車検など、もう払わない支出を黒字ペースの計算から除く。 @param {Ctx} ctx @param {NonNullable<ReturnType<typeof LB.blackPace>>} p */
+function endedSheet(ctx, p) {
+  const ended = { ...(ctx.state.user.endedCosts ?? {}) };
+  sheet('もう払わない支出', (close) => [
+    h('p', { class: 'hint' }, '選んだ支出は、黒字までの計算からだけ除きます。'),
+    h('ul', { class: 'ended-list' }, p.candidates.map((t) =>
+      h('li', null, h('label', null,
+        h('input', { type: 'checkbox', checked: ended[t.id] === 'yes', onchange: (/** @type {Event} */ e) => { if (/** @type {HTMLInputElement} */ (e.currentTarget).checked) ended[t.id] = 'yes'; else delete ended[t.id]; } }),
+        h('span', { class: 'ended-name' }, chainName(t.merchant || t.description), h('small', null, `${Number(t.date.slice(0, 4))}年${Number(t.date.slice(5, 7))}月・${t.memo || t.subcategory || t.category}`)),
+        h('span', { class: 'money' }, formatYen(expenseOf(t))))))),
+    h('div', { class: 'actions sheet-actions' }, h('button', { class: 'button primary', onclick: async () => { close(); await ctx.saveUser({ ...ctx.state.user, endedCosts: ended }); } }, '決定')),
+  ]);
 }
 
 /** 季節 × 3年の棒グラフ。 @param {ReturnType<typeof LB.seasonCosts>} Z @param {(i: number) => void} onSelect */
@@ -447,9 +490,9 @@ function accounts(ctx) {
   const stale = staleAccounts(L.balances);
   const stopped = groups.flatMap((g) => g.institutions).filter((inst) => stale.has(normText(inst.name)));
   return assetPages(ctx, 1, [
-    date ? h('p', { class: 'hint' }, `マネーフォワードから取り込んだ残高（${date.replace(/-/g, '/')} 時点）`) : null,
+    date ? h('p', { class: 'hint' }, `${date.replace(/-/g, '/')} 時点`) : null,
     stopped.length
-      ? h('section', { class: 'card acct' }, h('h2', null, `更新が止まっている口座が${stopped.length}件`), h('p', { class: 'hint' }, 'マネーフォワードで再連携が必要なことがあります。'), h('ul', { class: 'acct-list' }, stopped.map((inst) => h('li', null, h('div', { class: 'acct-row' }, h('span', { class: 'acct-name' }, inst.name, staleNote(stale.get(normText(inst.name)))), h('span', { class: 'money' }, formatYen(inst.total)))))))
+      ? h('section', { class: 'card acct' }, h('h2', null, `更新が止まっている口座が${stopped.length}件`), h('p', { class: 'hint' }, 'マネーフォワードでの再連携を確認してください。'), h('ul', { class: 'acct-list' }, stopped.map((inst) => h('li', null, h('div', { class: 'acct-row' }, h('span', { class: 'acct-name' }, inst.name, staleNote(stale.get(normText(inst.name)))), h('span', { class: 'money' }, formatYen(inst.total)))))))
       : null,
     ...groups.map((g) =>
       h(
@@ -523,7 +566,7 @@ function assetTrend(ctx) {
       h('p', { class: 'kicker' }, `純資産（${last.date.replace(/-/g, '/')}）`),
       h('p', { class: 'big-number' }, formatYen(last.net)),
       h('div', { class: 'pair three' }, bases.map(([label, b]) => h('div', null, h('small', null, label), b ? money(last.net - b.net) : h('span', { class: 'money zero' }, '記録なし')))),
-      moved ? h('p', { class: 'hint' }, `この1年に連携が付いた・外れた口座が${moved}件あり、増減にはその分も含みます。`) : null,
+      moved ? h('p', { class: 'hint' }, `増減には、連携が付いた・外れた口座${moved}件を含みます。`) : null,
       h('p', { class: 'hint' }, `資産 ${formatYen(last.assets)} ／ 負債 ${formatYen(last.liabilities)}`),
     ),
     h(
@@ -546,10 +589,9 @@ function assetTrend(ctx) {
         : null,
       changes.length
         ? h(
-            'div',
-            { class: 'changes' },
-            h('h3', null, '口座の出現・消失'),
-            h('p', { class: 'hint' }, 'グラフの番号の月に、口座が急に現れた・消えました。マネーフォワードとの連携が付いた・外れた可能性があります（実際の増減とは限りません）。'),
+            'details',
+            { class: 'table-toggle changes' },
+            h('summary', null, `グラフの番号：連携が付いた・外れた口座（${changes.length}件）`),
             h(
               'ol',
               { class: 'change-list' },
@@ -1666,7 +1708,7 @@ function stores(ctx) {
                     'button',
                     { class: 'store-row', onclick: () => storeSheet(ctx, index, x, P) },
                     h('span', { class: `store-no ${i < 3 ? 'top' : ''}` }, String(i + 1)),
-                    h('span', { class: 'store-name' }, x.name),
+                    h('span', { class: 'store-name' }, h('span', null, x.name), x.rows.some((t) => t.category === '未分類') ? h('small', { class: 'store-tag' }, '未分類') : null),
                     h('span', { class: 'store-value' }, V.by === 'total' ? [formatYen(x.total), h('small', null, `（${x.count}回）`)] : `${x.count}回`),
                     h('span', { class: 'cat-bar' }, h('i', { style: { width: `${(x[V.by] / max) * 100}%` } })),
                   ),
@@ -1701,9 +1743,16 @@ function storeSheet(ctx, index, x, P) {
     await ctx.saveUser({ ...ctx.state.user, storeAliases: next });
     toast(msg);
   };
-  sheet(x.name, () => [
+  // 分類は、選んだ期間に限らず、このお店のすべての明細をまとめて変える
+  const every = txs.filter((t) => (t.kind === 'expense' || t.kind === 'refund') && index.has(t) && index.keyOf(t) === x.key);
+  /** @type {Map<string, number>} */
+  const kinds = new Map();
+  for (const t of every) { const k = `${t.category}／${t.subcategory}`; kinds.set(k, (kinds.get(k) ?? 0) + 1); }
+  const names = [...kinds].sort((a, b) => b[1] - a[1]).map(([k]) => (k === '未分類／未分類' ? '未分類' : k));
+  sheet(x.name, (close) => [
     h('div', { class: 'pair three store-sum' }, h('div', null, h('small', null, '合計'), formatYen(x.total)), h('div', null, h('small', null, '回数'), `${x.count}回`), h('div', null, h('small', null, '1回あたり'), formatYen(Math.round(x.total / x.count)))),
     barChart({ title: `${x.name}の月ごとの支出`, width: 360, height: 160, labels: months.map((m) => `${Number(m.slice(5))}月`), series: [{ name: '支出', color: 'var(--now)', values: months.map((m) => Math.max(0, per.get(m) ?? 0)) }] }),
+    h('button', { class: 'row-link', onclick: () => storeCategory(ctx, x.name, every, close) }, h('span', null, '分類'), h('span', { class: 'row-value' }, h('span', { class: 'row-text' }, `${names[0]}${names.length > 1 ? ` ほか${names.length - 1}` : ''}`), icon('chevron'))),
     txGroups(ctx, x.rows.slice(0, 100)),
     x.rows.length > 100 ? h('p', { class: 'hint' }, `ほか${x.rows.length - 100}件`) : null,
     h(
@@ -1713,6 +1762,37 @@ function storeSheet(ctx, index, x, P) {
       h('button', { class: 'button', onclick: () => mergeStore(ctx, index, x, (to) => save({ ...aliases, [x.key]: to }, `「${x.name}」を「${index.nameOf(to)}」にまとめました`)) }, '同じお店にまとめる'),
     ),
   ]);
+}
+
+/** お店の分類をまとめて変える。 @param {Ctx} ctx @param {string} name @param {Tx[]} rows  そのお店の全期間の明細 @param {() => void} closeSheet */
+async function storeCategory(ctx, name, rows, closeSheet) {
+  const cats = ctx.categoryOptions();
+  const u = ctx.state.user;
+  const learned = rows.some((t) => t.categorySource === 'dict');
+  const kept = rows.filter((t) => u.overrides[t.id]).length;
+  const cur = rows.find((t) => t.category !== '未分類' && !u.overrides[t.id]);
+  /** @type {{category: string, subcategory: string}|null|undefined} */
+  const pick = await dialog(`「${name}」の分類`, (close) => {
+    const catSel = /** @type {HTMLSelectElement} */ (h('select', { 'aria-label': '大項目', required: true }, h('option', { value: '' }, '大項目…'), [...cats.keys()].filter((c) => c !== '未分類' && c !== '収入').map((c) => h('option', { value: c, selected: c === cur?.category }, c))));
+    const subSel = /** @type {HTMLSelectElement} */ (h('select', { 'aria-label': '中項目' }));
+    const fill = () => {
+      subSel.replaceChildren(...[...(cats.get(catSel.value) ?? [])].map((x) => h('option', { value: x, selected: x === cur?.subcategory }, x)));
+      subSel.disabled = !catSel.value;
+    };
+    catSel.addEventListener('change', fill);
+    fill();
+    return h(
+      'form',
+      { onsubmit: (/** @type {Event} */ e) => { e.preventDefault(); close({ category: catSel.value, subcategory: subSel.value }); } },
+      h('div', { class: 'row2' }, catSel, subSel),
+      h('p', { class: 'hint' }, `全期間の${rows.length - kept}件と、これからの分に使います。${kept ? `1件ずつ直した${kept}件はそのままです。` : ''}`),
+      h('div', { class: 'actions' }, learned ? h('button', { type: 'button', onclick: () => close(null) }, '自動に戻す') : null, h('button', { type: 'button', onclick: () => close() }, 'やめる'), h('button', { type: 'submit', class: 'primary' }, '変える')),
+    );
+  });
+  if (pick === undefined) return;
+  closeSheet();
+  await ctx.saveUser(withStoreCategory(ctx.state.user, rows, pick));
+  toast(pick ? `「${name}」を ${pick.category}／${pick.subcategory} にしました` : `「${name}」の分類を自動に戻しました`);
 }
 
 /** まとめ先の店を選ぶ。 @param {Ctx} ctx @param {ReturnType<typeof storeIndex>} index @param {import('../core/stores.js').Store} x @param {(to: string) => void} onPick */
@@ -1894,6 +1974,23 @@ function budget(ctx) {
 }
 
 // ======================= 固定費 =======================
+/** 直近3か月に始まった・値上がりした・止まった固定費（なければ出さない）。 @param {Ctx} ctx */
+function fixedNews(ctx) {
+  const list = LB.fixedChanges(ctx.state.ledger, ctx.state.user.fixedOverrides);
+  if (!list.length) return null;
+  const mon = (/** @type {string} */ ym) => `${Number(ym.slice(5))}月`;
+  return h(
+    'section',
+    { class: 'card' },
+    h('h2', null, '最近の変化'),
+    h('ul', { class: 'news-list' }, list.map((x) =>
+      h('li', null, h('a', { href: `#/tx?q=${encodeURIComponent(x.name.slice(0, 12))}` },
+        h('span', { class: `news-tag ${x.type}` }, NEWS.find(([k]) => k === x.type)?.[1]),
+        h('span', { class: 'news-name' }, x.name, h('small', null, x.type === 'stopped' ? `${mon(x.month)}が最後` : `${mon(x.month)}から`)),
+        h('span', { class: 'money' }, x.type === 'raised' ? [h('small', null, `${formatYen(x.before)} → `), formatYen(x.amount)] : formatYen(x.amount)))))),
+  );
+}
+
 /** 固定費の推移で見る月数 */
 let fixedSpan = 12;
 
@@ -1928,13 +2025,11 @@ function fixed(ctx) {
   const byCat = new Map();
   for (const x of items) byCat.set(x.category, [...(byCat.get(x.category) ?? []), x]);
   const cats = [...byCat.entries()].map(([c, xs]) => ({ c, xs, sum: xs.reduce((a, x) => a + x.monthlyAmount, 0) })).sort((a, b) => b.sum - a.sum);
-  const recentFrom = addMonths(lastMonth, -2);
+  const news = fixedNews(ctx);
   /** @param {FixedItem} x */
   const badges = (x) => [
     x.type === 'recurring' ? h('span', { class: 'badge-soft' }, x.cadence === 2 ? '隔月・金額変動' : '金額変動') : null,
     x.type === 'manual' ? h('span', { class: 'badge-soft' }, '手動で追加') : null,
-    x.firstMonth >= recentFrom ? h('span', { class: 'badge-soft new' }, '新規') : null,
-    x.type === 'fixed' && x.lastAmount > x.monthlyAmount * 1.1 ? h('span', { class: 'badge-soft up' }, `値上がり ${formatYen(x.lastAmount)}`) : null,
   ];
   /** @param {FixedItem} x @param {boolean} isExcluded */
   const row = (x, isExcluded) =>
@@ -1971,6 +2066,7 @@ function fixed(ctx) {
     'div',
     { class: 'stack' },
     spendTabs(ctx, 'fixed'),
+    news,
     h(
       'section',
       { class: 'card' },
