@@ -51,7 +51,7 @@ export function playEnter(main, samePath) {
   nextEnter = null;
   if (dir == null || reducedMotion()) return;
   // 期間の移動は中身だけを横から、画面の移動は全体を薄くフェード
-  const el = dir === 0 ? main : /** @type {HTMLElement} */ (main.querySelector('.swipe-body') ?? main);
+  const el = dir === 0 ? main : /** @type {HTMLElement} */ ((samePath && main.querySelector('.inner-swipe')) || main.querySelector('.swipe-body') || main);
   el.classList.remove('enter-fade', 'enter-left', 'enter-right');
   void el.offsetWidth; // アニメーションを最初から
   el.classList.add(dir === 0 ? 'enter-fade' : dir < 0 ? 'enter-left' : 'enter-right');
@@ -65,8 +65,9 @@ export function enteringBySwipe() {
  * 横スワイプで前後の期間へ。指の動きには少しだけ（抵抗をつけて）ついてきて、離すと新しい期間が短く入ってくる。
  * 端の期間ではほとんど動かない。
  * @param {HTMLElement} el 指の動きを受け取る要素
- * @param {{move: HTMLElement, canGo: (dir: -1|1) => boolean, onCommit: (dir: -1|1, touched: Element) => void}} o
- *   move = 動かす要素（固定表示の期間バーは含めない）、onCommit の touched = 指を置いた要素
+ * @param {{move: HTMLElement, canGo: (dir: -1|1) => boolean, onCommit: (dir: -1|1, touched: Element) => void, inner?: boolean}} o
+ *   move = 動かす要素（固定表示の期間バーは含めない）、onCommit の touched = 指を置いた要素、
+ *   inner = 外側にもスワイプがある中の部分（ここで始めた指の動きは外側に渡さない）
  */
 export function followSwipe(el, o) {
   el.classList.add('swipeable');
@@ -79,7 +80,9 @@ export function followSwipe(el, o) {
     mv.style.transition = anim ? 'transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1)' : '';
     mv.style.transform = x ? `translateX(${x}px)` : '';
   };
+  if (o.inner) el.classList.add('inner-swipe');
   el.addEventListener('touchstart', (e) => {
+    if (o.inner) e.stopPropagation();
     const target = /** @type {Element} */ (e.target);
     st = e.touches.length === 1 && !target.closest('.table-scroll, .pills, .no-swipe, input, select, textarea, .sheet, .period') ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), lock: '', target } : null;
     mx = 0;

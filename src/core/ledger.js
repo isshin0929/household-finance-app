@@ -30,6 +30,7 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  * @property {Record<string, string>} memos                       明細ID → メモ
  * @property {Record<string, 'include'|'exclude'>} [fixedOverrides]  固定費の手動指定（取引先キー → 含める／外す）
  * @property {Record<string, 'yes'|'no'>} [oneOffs]  明細ID → 一度きり（yes）／ふだんの収支（no＝候補から外す）
+ * @property {Record<string, string>} [storeAliases]  お店ランキングでまとめる指定（店のキー → まとめ先のキー）
  *
  * @typedef {'expense'|'income'|'transfer'|'refund'|'point'} TxKind
  *
@@ -101,7 +102,7 @@ export const REFUND_WINDOW_DAYS = 120;
 
 /** @returns {UserState} */
 export function emptyUserState() {
-  return { dict: {}, overrides: {}, links: [], kindOverrides: {}, memos: {}, fixedOverrides: {}, oneOffs: {} };
+  return { dict: {}, overrides: {}, links: [], kindOverrides: {}, memos: {}, fixedOverrides: {}, oneOffs: {}, storeAliases: {} };
 }
 
 /**
