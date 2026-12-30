@@ -513,6 +513,33 @@ function assetHoldings(L) {
 }
 
 // ======================= メニュー =======================
+/** 画面の色の切り替え。適用は src/theme.js が行う。 */
+function themeCard() {
+  let cur = 'auto';
+  try {
+    cur = localStorage.getItem('theme') ?? 'auto';
+  } catch {
+    // 保存領域が使えないときは自動のまま
+  }
+  /** @type {[string, string][]} */
+  const opts = [['auto', '自動'], ['light', 'ライト'], ['dark', 'ダーク']];
+  const buttons = opts.map(([v, label]) => h('button', { onclick: () => choose(v) }, label));
+  const mark = () => buttons.forEach((b, i) => { const on = opts[i][0] === cur; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+  const choose = (/** @type {string} */ v) => {
+    try {
+      if (v === 'auto') localStorage.removeItem('theme');
+      else localStorage.setItem('theme', v);
+    } catch {
+      return toast('この端末では設定を保存できません', 'error');
+    }
+    cur = v;
+    mark();
+    window.dispatchEvent(new Event('themechange'));
+  };
+  mark();
+  return h('section', { class: 'card basis' }, h('h2', null, '画面の色'), h('div', { class: 'seg wide', role: 'group', 'aria-label': '画面の色' }, buttons), h('p', { class: 'hint' }, '自動は、端末のダークモード設定に合わせます。選んだ色はこの端末だけに保存します。'));
+}
+
 /** @param {Ctx} ctx */
 function more(ctx) {
   const n = ctx.openReviews().length;
@@ -557,6 +584,7 @@ function more(ctx) {
         h('li', null, h('a', { href: `#/${p}` }, h('span', { class: 'menu-icon' }, icon(ic)), h('span', { class: 'menu-label' }, label, sub ? h('small', null, sub) : null), p === 'review' && n ? h('span', { class: 'badge' }, String(n)) : null, icon('chevron'))),
       ),
     ),
+    themeCard(),
     h('p', { class: 'hint app-version' }, `アプリの版：${APP_VERSION}`),
   );
 }

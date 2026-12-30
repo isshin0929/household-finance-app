@@ -1,6 +1,6 @@
-/* ===== テーマ（端末の設定に合わせて明るい／暗い画面） ===== */
+/* ===== テーマ（明るい／暗い画面。data-theme は src/theme.js が付ける） ===== */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: #f2f2f7;
   --surface-1: #ffffff;
   --surface-2: #ececf1;
@@ -52,45 +52,44 @@
   --cat-transfer: #7a7a7a; --cat-point: #7a7a7a;
   font-family: system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", Meiryo, sans-serif;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #000000;
-    --surface-1: #1c1c1e;
-    --surface-2: #2c2c2e;
-    --seg: #2c2c2e;
-    --seg-on: #636366;
-    --border: #38383a;
-    --ink: #f2f2f7;
-    --on-ink: #1c1c1e;
-    --text-primary: #f2f2f7;
-    --text-secondary: #a0a0a6;
-    --accent: #6fb1ff;
-    --pos: #6fb1ff;
-    --neg: #ff9a62;
-    --up: #ff9a62;
-    --down: #6fb1ff;
-    --now: #4a95ee;
-    --old: #7c7c80;
-    --older: #48484a;
-    --minus: #f0804f;
-    --series-1: #4a95ee;
-    --series-2: #f0804f;
-    --series-3: #8f9ae0;
-    --series-4: #8e8e93;
-    --series-5: #4fb878;
-    --series-6: #d3a246;
-    --series-7: #8aa5bf;
-    --series-8: #636366;
-    --other: #48484a;
-    --grid: #38383a;
-    --axis: #636366;
-    --good: #4fb878;
-    --warning: #e0ac2b;
-    --critical: #d93c3c;
-    --over: #ff7b72;
-    --cat-house: #a87345; --cat-train: #4a7bd0; --cat-shield: #6572c4; --cat-hobby: #9370db; --cat-gift: #c94c56;
-    --cat-car: #6f808c; --cat-question: #6e6e73; --cat-income: #2a78d6;
-  }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #000000;
+  --surface-1: #1c1c1e;
+  --surface-2: #2c2c2e;
+  --seg: #2c2c2e;
+  --seg-on: #636366;
+  --border: #38383a;
+  --ink: #f2f2f7;
+  --on-ink: #1c1c1e;
+  --text-primary: #f2f2f7;
+  --text-secondary: #a0a0a6;
+  --accent: #6fb1ff;
+  --pos: #6fb1ff;
+  --neg: #ff9a62;
+  --up: #ff9a62;
+  --down: #6fb1ff;
+  --now: #4a95ee;
+  --old: #7c7c80;
+  --older: #48484a;
+  --minus: #f0804f;
+  --series-1: #4a95ee;
+  --series-2: #f0804f;
+  --series-3: #8f9ae0;
+  --series-4: #8e8e93;
+  --series-5: #4fb878;
+  --series-6: #d3a246;
+  --series-7: #8aa5bf;
+  --series-8: #636366;
+  --other: #48484a;
+  --grid: #38383a;
+  --axis: #636366;
+  --good: #4fb878;
+  --warning: #e0ac2b;
+  --critical: #d93c3c;
+  --over: #ff7b72;
+  --cat-house: #a87345; --cat-train: #4a7bd0; --cat-shield: #6572c4; --cat-hobby: #9370db; --cat-gift: #c94c56;
+  --cat-car: #6f808c; --cat-question: #6e6e73; --cat-income: #2a78d6;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
