@@ -228,3 +228,69 @@ export function yearSummary(L, txs, year) {
   }
   return { ...cur, goal, versus, late: hasPrev ? late : [] };
 }
+
+/**
+ * 支出（収入）を、月なら去年の同じ月、年なら前の年と比べる。途中の年は、明細がそろっている月までどうしで比べる。
+ * 途中の月・記録のない期間とは比べない。比べる相手の時点で記録がなかった口座は両方から除く。
+ * @param {Ledger} L @param {Tx[]} txs @param {'month'|'year'} scale @param {string} key  YYYY-MM / YYYY
+ * @param {'expense'|'income'} mode
+ */
+export function comparePeriod(L, txs, scale, key, mode) {
+  const last = lastFullMonth(L);
+  const year = key.slice(0, 4);
+  const prevYear = String(Number(year) - 1);
+  const months = scale === 'year' ? monthsIn(L, year) : 0;
+  const cur = scale === 'year' ? span(year, 1, months) : { from: `${key}-01`, to: lastDay(key) };
+  const old = scale === 'year' ? span(prevYear, 1, months) : { from: `${prevYear}${key.slice(4)}-01`, to: lastDay(`${prevYear}${key.slice(4)}`) };
+  const none = (/** @type {'partial'|'none'} */ reason) => ({ reason, last, than: '', now: 0, prev: 0, late: /** @type {{account: string, since: string}[]} */ ([]), diffs: /** @type {Map<string, number|null>} */ (new Map()), blind: /** @type {string[]} */ ([]) });
+  if (!last || cur.from > lastDay(last)) return none('partial');
+  if (old.from < monthOf(L.coverage.mf?.from ?? txs[txs.length - 1].date) + '-01') return none('none');
+  const late = lateAccounts(txs, prevYear).filter((a) => a.since > old.from.slice(0, 7) && a.since <= cur.to.slice(0, 7));
+  const names = new Set(late.map((a) => a.account));
+  const value = mode === 'expense' ? expenseOf : incomeOf;
+  /** 分類（大分類、大分類::中分類）ごとの [今, 前] @type {Map<string, [number, number]>} */
+  const m = new Map();
+  let now = 0;
+  let prev = 0;
+  for (const t of txs) {
+    const i = within(t, cur) ? 0 : 1;
+    if ((i === 1 && !within(t, old)) || !isCashflow(t) || (t.source === 'mf' && names.has(t.account))) continue;
+    const v = value(t);
+    if (!v) continue;
+    if (i) prev += v;
+    else now += v;
+    for (const k of [t.category, `${t.category}::${t.subcategory || '未分類'}`]) {
+      const p = m.get(k) ?? [0, 0];
+      p[i] += v;
+      m.set(k, p);
+    }
+  }
+  // PayPay の内訳がない月が混じるときは、PayPay で払う分類の増減を出さない（合計は引き落とし額で比べられる）
+  const lump = lumpMonths(txs);
+  const gap = mode === 'expense' && (hasLump(lump, cur) || hasLump(lump, old));
+  /** 比べない分類（直近1年に PayPay 払いが一定以上あるか、引き落とし額だけの明細が入っている） @type {Set<string>} */
+  const hidden = new Set();
+  if (gap) {
+    const r = { from: `${Number(last.slice(0, 4)) - 1}${last.slice(4)}-01`, to: lastDay(last) };
+    /** @type {Map<string, [number, number]>} 分類ごとの [全体, PayPay] */
+    const share = new Map();
+    for (const t of txs) {
+      if (!isCashflow(t)) continue;
+      const keys = [t.category, `${t.category}::${t.subcategory || '未分類'}`];
+      if (t.bookedFrom && t.kind === 'expense' && (within(t, cur) || within(t, old))) keys.forEach((k) => hidden.add(k));
+      if (!within(t, r)) continue;
+      for (const k of keys) {
+        const p = share.get(k) ?? [0, 0];
+        p[0] += expenseOf(t);
+        if (t.source === 'paypay') p[1] += expenseOf(t);
+        share.set(k, p);
+      }
+    }
+    for (const [k, [a, b]] of share) if (a > 0 && b / a >= PAYPAY_SHARE) hidden.add(k);
+  }
+  /** @type {Map<string, number|null>} */
+  const diffs = new Map([...m].map(([k, [a, b]]) => [k, hidden.has(k) ? null : a - b]));
+  const blind = [...m.keys()].filter((k) => !k.includes('::') && hidden.has(k));
+  const than = scale === 'month' ? `去年の${Number(key.slice(5))}月` : months < 12 ? `去年の同じ時期（${months}月まで）` : '前の年';
+  return { reason: /** @type {''|'partial'|'none'} */ (''), last, than, now, prev, late, diffs, blind };
+}
