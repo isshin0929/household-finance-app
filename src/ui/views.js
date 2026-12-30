@@ -10,6 +10,7 @@ import {
 import { learnKeyFor } from '../core/categorize.js';
 import { withCategoryEdit } from '../core/ledger.js';
 import { toCsv } from '../core/csv.js';
+import { SELF_WINDOW_DAYS } from '../core/transfers.js';
 import { makeBackup } from '../core/backup.js';
 import { APP_VERSION, CONFIG } from '../config.js';
 import { addMonths, chainName, formatSignedYen, formatYen, monthOf, monthRange, normText } from '../core/util.js';
@@ -354,6 +355,7 @@ function more(ctx) {
     ['review', '要確認', 'alert', n ? `${n}件` : 'なし'],
     ['uncat', '未分類の整理', 'list', '取引先ごとにまとめて分類'],
     ['oneoff', '一度きりの入出金', 'gift', '年間の収支から分けて見る大口'],
+    ['excluded', '集計から外した明細', 'repeat', '口座間の移動とカードへの支払い'],
     ['paypay', 'PayPay', 'card', '店別ランキング・支払い方法・カード照合'],
     ['calendar', 'カレンダー', 'calendar', '日別の収入・支出'],
     ['budget', '目標', 'target', '大分類・中分類ごとの月の目標金額'],
@@ -620,7 +622,7 @@ function editTx(ctx, t) {
             h('label', { class: 'radio' }, scopeAll, `同じ取引先（${chainName(t.merchant)}）のすべての明細に適用して学習`),
             h('label', { class: 'radio' }, scopeRow, 'この明細だけ変更'),
           )
-        : h('p', { class: 'hint' }, '振替・ポイント調整は収支に含めないため、カテゴリはありません。'),
+        : h('p', { class: 'hint' }, t.auto?.active ? '収支から自動で外しています。集計に戻すには「メニュー」→「集計から外した明細」を開いてください。' : '振替・ポイント調整は収支に含めないため、カテゴリはありません。'),
       t.kind === 'expense'
         ? h(
             'label',
@@ -687,6 +689,55 @@ function oneoff(ctx) {
         : h('p', null, 'この年の候補はありません。'),
     ),
     marked.length ? card(`一度きりにした明細（${marked.length}件）`, h('ul', { class: 'review-list' }, marked.map((t) => row(t, [h('button', { onclick: () => mark(t, null) }, '印を外す')])))) : null,
+  );
+}
+
+// ======================= 集計から外した明細 =======================
+/** 自動で収支から外した明細（口座間の移動・カードへの支払い）を見て、1件ずつ集計に戻す。 @param {Ctx} ctx */
+function excluded(ctx) {
+  if (!ctx.state.files.length) return empty(ctx);
+  const L = ctx.state.ledger;
+  // 対は出金側の1行にまとめる
+  const all = L.transactions.filter((t) => t.auto && (t.auto.type === 'card' || t.amount < 0));
+  const years = [...new Set(all.map((t) => t.date.slice(0, 4)))].sort().reverse();
+  const y = ctx.route().params.get('y') ?? '';
+  const year = years.includes(y) ? y : years[0];
+  const rows = all.filter((t) => t.date.startsWith(year));
+  const set = (/** @type {Tx} */ t, /** @type {boolean} */ keep) => {
+    const kindOverrides = { ...ctx.state.user.kindOverrides };
+    for (const id of [t.id, t.auto?.withId]) {
+      if (!id) continue;
+      if (keep) kindOverrides[id] = 'expense';
+      else delete kindOverrides[id];
+    }
+    return ctx.saveUser({ ...ctx.state.user, kindOverrides });
+  };
+  const list = (/** @type {Tx[]} */ ts) =>
+    h('ul', { class: 'review-list' }, ts.map((t) => {
+      const i = t.auto?.withId ? L.byId.get(t.auto.withId) : null;
+      return h(
+        'li',
+        null,
+        h('div', { class: 'review-head' }, h('span', null, `${t.date.slice(5).replace('-', '/')} ${t.description}`), h('span', { class: 'money' }, formatYen(-t.amount))),
+        h('div', { class: 'hint' }, i ? `${t.account} → ${i.account}（${i.date.slice(5).replace('-', '/')} ${i.description}）` : `${t.account}から支払い`),
+        h('div', { class: 'actions left' }, h('button', { onclick: () => set(t, !!t.auto?.active) }, t.auto?.active ? '集計に戻す' : 'もう一度外す')),
+      );
+    }));
+  const sum = (/** @type {Tx[]} */ ts) => formatYen(ts.reduce((s, t) => s - t.amount, 0));
+  const self = rows.filter((t) => t.auto?.active && t.auto.type === 'self');
+  const cards = rows.filter((t) => t.auto?.active && t.auto.type === 'card');
+  const back = rows.filter((t) => !t.auto?.active);
+  return h(
+    'div',
+    { class: 'stack' },
+    card(
+      '集計から外した明細',
+      h('p', null, '使ったお金ではないため、収入と支出に数えていない明細です。違うものがあれば集計に戻せます。'),
+      years.length ? h('label', null, '年', h('select', { onchange: (/** @type {Event} */ e) => ctx.go('excluded', { y: /** @type {HTMLSelectElement} */ (e.target).value }) }, years.map((k) => h('option', { value: k, selected: k === year }, `${k}年`)))) : h('p', null, '外した明細はありません。'),
+    ),
+    self.length ? card(`口座間の移動（${self.length}件・${sum(self)}）`, h('p', { class: 'hint' }, `収入と支出の両方から外しています。金額が同じで日付が${SELF_WINDOW_DAYS}日以内、同じ名前が両方の明細に出るものです。`), list(self)) : null,
+    cards.length ? card(`カードへの支払い（${cards.length}件・${sum(cards)}）`, h('p', { class: 'hint' }, '買い物はカードの明細で数えているため、二重にならないよう支出から外しています。'), list(cards)) : null,
+    back.length ? card(`集計に戻した明細（${back.length}件）`, list(back)) : null,
   );
 }
 
@@ -1805,4 +1856,4 @@ function driveCard(ctx) {
 }
 
 /** @type {Record<string, (ctx: Ctx) => Node>} */
-export const views = { '': analysis, tx: transactions, accounts, analysis, calendar, paypay, budget, fixed, review, data, assets, more, uncat, oneoff };
+export const views = { '': analysis, tx: transactions, accounts, analysis, calendar, paypay, budget, fixed, review, data, assets, more, uncat, oneoff, excluded };

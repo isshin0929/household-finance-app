@@ -1,6 +1,6 @@
 // Service Worker：オフライン起動と、Android の共有メニューからのファイル受け取り（Web Share Target）。
 // 家計データはキャッシュしない（キャッシュするのはアプリのコードのみ）。
-const VERSION = 'v32';
+const VERSION = 'v33';
 const CACHE = `kakeibo-shell-${VERSION}`;
 const SHELL = [
   './',
@@ -21,6 +21,7 @@ const SHELL = [
   './src/core/ledger.js',
   './src/core/parse.js',
   './src/core/settings-sync.js',
+  './src/core/transfers.js',
   './src/core/util.js',
   './src/store/db.js',
   './src/ui/charts.js',

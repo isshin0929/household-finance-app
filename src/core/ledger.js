@@ -3,6 +3,7 @@
  * 台帳の構築。取り込んだ元ファイル＋手動の修正から、毎回決定的に家計簿を計算し直す。
  * （明細行を直接書き換えないので、同じファイルを何度取り込んでも結果は変わらない＝冪等）
  */
+import { cardPayments, selfTransferPairs } from './transfers.js';
 import { parseFile, splitPaymentMethod } from './parse.js';
 import { POINT_CAT, TRANSFER_CAT, UNCATEGORIZED, lookupDict, ruleCategory } from './categorize.js';
 import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
@@ -25,7 +26,7 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  * @property {CategoryDict} dict                                 取引先 → カテゴリ
  * @property {Record<string, {category: string, subcategory: string}>} overrides  明細ID → カテゴリ（この行だけ）
  * @property {{mfId: string, ppId: string}[]} links               手動のチャージ対応付け
- * @property {Record<string, 'transfer'|'expense'>} kindOverrides  明細ID → 種別の手動指定（要確認の解消）
+ * @property {Record<string, 'transfer'|'expense'>} kindOverrides  明細ID → 種別の手動指定（要確認の解消。expense は「振替にせず集計に残す」）
  * @property {Record<string, string>} memos                       明細ID → メモ
  * @property {Record<string, 'include'|'exclude'>} [fixedOverrides]  固定費の手動指定（取引先キー → 含める／外す）
  * @property {Record<string, 'yes'|'no'>} [oneOffs]  明細ID → 一度きり（yes）／ふだんの収支（no＝候補から外す）
@@ -43,6 +44,7 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  * @property {string} account
  * @property {string} category
  * @property {string} subcategory
+ * @property {{type: 'self'|'card', withId?: string, active: boolean}} [auto]  自動で収支から外す判定（active が false なら本人が集計に戻した）
  * @property {boolean} [oneOff]  一度きりの入出金（手動の印）
  * @property {'mf'|'dict'|'rule'|'override'|'linked'|'system'|'none'} categorySource
  * @property {TxKind} kind
@@ -498,6 +500,25 @@ export function buildLedger(storedFiles, user) {
       m.subcategory = 'カード引き落とし';
       m.note = `PayPayカード ${usageMonth} 利用分（${m.bookedFrom} 引き落とし）。PayPay CSV 未取り込みのため店別の内訳なし`;
     }
+  }
+
+  // ---- 口座間の移動・明細のあるカードへの支払い（収支から外す） ----
+  const cardAccounts = new Set([...balanceByDate.values()].flatMap((b) => b.categories.filter((c) => /クレジットカード/.test(c.name)).flatMap((c) => (c.accounts ?? []).map((a) => normText(a.name)))));
+  const isCard = (/** @type {Tx} */ t) => cardAccounts.has(t.account) || /カード/.test(t.account);
+  for (const [o, i] of selfTransferPairs(txs, isCard)) {
+    const active = u.kindOverrides[o.id] !== 'expense' && u.kindOverrides[i.id] !== 'expense';
+    o.auto = { type: 'self', withId: i.id, active };
+    i.auto = { type: 'self', withId: o.id, active };
+    if (!active) continue;
+    o.linkedId = i.id;
+    i.linkedId = o.id;
+    toTransfer(o, `自分・家族の口座どうしの移動（${i.date} ${i.account}へ）`);
+    toTransfer(i, `自分・家族の口座どうしの移動（${o.date} ${o.account}から）`);
+  }
+  for (const { tx, account } of cardPayments(txs, isCard)) {
+    const active = u.kindOverrides[tx.id] !== 'expense';
+    tx.auto = { type: 'card', active };
+    if (active) toTransfer(tx, `${account}への支払い（買い物は${account}の明細で計上）`);
   }
 
   // ---- 未知の取引内容 ----
