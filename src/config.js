@@ -3,7 +3,7 @@
  * アプリの設定。秘密情報は置かないこと（このファイルは公開される）。
  */
 /** アプリの版。sw.js の VERSION と同じ値にそろえる（メニューに表示して、どの版が動いているか確かめられるように） */
-export const APP_VERSION = 'v31';
+export const APP_VERSION = 'v32';
 
 export const CONFIG = {
   /**
@@ -16,4 +16,8 @@ export const CONFIG = {
   driveFolderName: '家計データ連携',
   /** 最小権限：読み取りのみ。読むのは上記フォルダ内の mf-*.json / paypay-*.csv だけ */
   driveScope: 'https://www.googleapis.com/auth/drive.readonly',
+  /** 自動保存を使うときだけ追加で求める権限：このアプリが作ったファイルだけを読み書きできる */
+  driveSaveScope: 'https://www.googleapis.com/auth/drive.file',
+  /** 分類などの保存先（アプリがマイドライブ直下に作る専用フォルダ） */
+  driveSaveFolderName: '家計アプリ_保存データ',
 };

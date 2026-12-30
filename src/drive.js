@@ -2,7 +2,7 @@
 /**
  * Google Drive からの自動取り込み。
  * - Google Identity Services（GIS）のトークンモデル。クライアントシークレットは使わない
- * - スコープは drive.readonly のみ
+ * - スコープは drive.readonly。設定の自動保存を使うときだけ drive.file（アプリが作ったファイルのみ）を追加で求める
  * - アクセストークンはこのモジュールの変数（メモリ）にだけ保持し、保存しない。リフレッシュトークンは扱わない
  * - 読むのは指定フォルダ直下の mf-*.json / paypay-*.csv だけ
  * - 通信先は accounts.google.com（ログイン）と www.googleapis.com（Drive API）のみ（CSP で制限）
@@ -13,7 +13,7 @@ const GIS_SRC = 'https://accounts.google.com/gsi/client';
 const API = 'https://www.googleapis.com/drive/v3';
 export const TARGET_FILE = /^(mf-|paypay-).*\.(json|csv)$/i;
 
-/** @type {{token: string, expiresAt: number} | null} */
+/** @type {{token: string, expiresAt: number, canSave: boolean} | null} */
 let session = null;
 /** @type {Promise<void>|null} */
 let gisLoading = null;
@@ -46,19 +46,25 @@ export function signedIn() {
   return !!session && session.expiresAt > Date.now();
 }
 
+/** 設定の保存（drive.file）が許可されたログインか */
+export function canSave() {
+  return signedIn() && !!session?.canSave;
+}
+
 /**
  * アクセストークンを取得する。ポップアップを開くため、ボタンのクリック処理の中から呼ぶこと。
  * @param {string} clientId
+ * @param {{save?: boolean}} [o] save：設定の保存の権限も求める（許可されなくても取り込みは続けられる。結果は canSave() で確かめる）
  * @returns {Promise<string>}
  */
-export function getToken(clientId) {
-  if (session && session.expiresAt > Date.now()) return Promise.resolve(session.token);
+export function getToken(clientId, o = {}) {
+  if (session && session.expiresAt > Date.now() && (!o.save || session.canSave)) return Promise.resolve(session.token);
   if (!gisReady()) return Promise.reject(new Error('Google のログイン機能の準備中です。もう一度押してください'));
   return new Promise((resolve, reject) => {
     const g = /** @type {any} */ (globalThis).google;
     const client = g.accounts.oauth2.initTokenClient({
       client_id: clientId,
-      scope: CONFIG.driveScope,
+      scope: o.save ? `${CONFIG.driveScope} ${CONFIG.driveSaveScope}` : CONFIG.driveScope,
       callback: (/** @type {any} */ resp) => {
         if (resp.error) {
           reject(new Error(`Google の認可に失敗しました: ${resp.error_description ?? resp.error}`));
@@ -68,7 +74,7 @@ export function getToken(clientId) {
           reject(new Error('Drive の読み取りが許可されませんでした'));
           return;
         }
-        session = { token: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in ?? 3600) - 60) * 1000 };
+        session = { token: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in ?? 3600) - 60) * 1000, canSave: !!g.accounts.oauth2.hasGrantedAllScopes(resp, CONFIG.driveSaveScope) };
         resolve(session.token);
       },
       error_callback: (/** @type {any} */ e) => reject(new Error(e?.type === 'popup_closed' ? 'ログインがキャンセルされました' : `ログインできませんでした（${e?.type ?? '不明なエラー'}）`)),
@@ -89,11 +95,20 @@ export function signOut() {
  * @param {Record<string, string>} [params]
  * @param {'json'|'text'} [as]
  */
-async function api(path, params = {}, as = 'json') {
+export async function api(path, params = {}, as = 'json') {
+  return request(new URL(`${API}/${path}`), params, as);
+}
+
+/**
+ * @param {URL} url
+ * @param {Record<string, string>} params
+ * @param {'json'|'text'} as
+ * @param {{method?: string, body?: string, type?: string}} [o]
+ */
+export async function request(url, params, as, o = {}) {
   if (!signedIn()) throw new Error('Google にログインしていません');
-  const url = new URL(`${API}/${path}`);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-  const res = await fetch(url, { headers: { Authorization: `Bearer ${session?.token}` }, cache: 'no-store', referrerPolicy: 'no-referrer' });
+  const res = await fetch(url, { method: o.method ?? 'GET', body: o.body, headers: { Authorization: `Bearer ${session?.token}`, ...(o.type ? { 'Content-Type': o.type } : {}) }, cache: 'no-store', referrerPolicy: 'no-referrer' });
   if (res.status === 401) {
     session = null;
     throw new Error('ログインの有効期限が切れました。もう一度取り込んでください');
@@ -103,7 +118,7 @@ async function api(path, params = {}, as = 'json') {
 }
 
 /** Drive の検索クエリ用に文字列をエスケープ。 @param {string} s */
-const q = (s) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+export const q = (s) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
 /**
  * 取り込み元フォルダの ID を決める（ID の指定がなければ名前で探す）。

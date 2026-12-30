@@ -28,6 +28,7 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  * @property {Record<string, 'transfer'|'expense'>} kindOverrides  明細ID → 種別の手動指定（要確認の解消）
  * @property {Record<string, string>} memos                       明細ID → メモ
  * @property {Record<string, 'include'|'exclude'>} [fixedOverrides]  固定費の手動指定（取引先キー → 含める／外す）
+ * @property {Record<string, 'yes'|'no'>} [oneOffs]  明細ID → 一度きり（yes）／ふだんの収支（no＝候補から外す）
  *
  * @typedef {'expense'|'income'|'transfer'|'refund'|'point'} TxKind
  *
@@ -42,6 +43,7 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  * @property {string} account
  * @property {string} category
  * @property {string} subcategory
+ * @property {boolean} [oneOff]  一度きりの入出金（手動の印）
  * @property {'mf'|'dict'|'rule'|'override'|'linked'|'system'|'none'} categorySource
  * @property {TxKind} kind
  * @property {string} origType      元の種別（MF: income/expense、PayPay: 取引内容）
@@ -97,7 +99,7 @@ export const REFUND_WINDOW_DAYS = 120;
 
 /** @returns {UserState} */
 export function emptyUserState() {
-  return { dict: {}, overrides: {}, links: [], kindOverrides: {}, memos: {}, fixedOverrides: {} };
+  return { dict: {}, overrides: {}, links: [], kindOverrides: {}, memos: {}, fixedOverrides: {}, oneOffs: {} };
 }
 
 /**
@@ -521,6 +523,7 @@ export function buildLedger(storedFiles, user) {
     }
   }
   for (const t of txs) if (u.memos[t.id]) t.memo = u.memos[t.id];
+  for (const t of txs) if (u.oneOffs?.[t.id] === 'yes') t.oneOff = true;
 
   txs.sort((a, b) => (a.date === b.date ? ((b.time ?? '') > (a.time ?? '') ? 1 : -1) : b.date > a.date ? 1 : -1));
 

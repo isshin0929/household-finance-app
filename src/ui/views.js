@@ -5,7 +5,7 @@ import { categoryColor, categoryIcon, categoryIconName, icon } from './icons.js'
 import { barChart, donut, hbars, lineChart, meter } from './charts.js';
 import { countUp, enteringBySwipe, followSwipe, pullToRefresh, setEnter, sheet } from './motion.js';
 import {
-  accountChanges, accountGroups, assetBreakdown, assetSeries, budgetKey, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, staleAccounts, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, incomeOf, filterTx, fixedCostPlan, fixedKeyOf, fixedMonthly, FIXED_MIN_AMOUNT, latestAccounts, monthly, paypayAnalysis, pointSummary,
+  accountChanges, accountGroups, assetBreakdown, assetSeries, budgetKey, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, staleAccounts, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, incomeOf, filterTx, fixedCostPlan, fixedKeyOf, fixedMonthly, FIXED_MIN_AMOUNT, ONE_OFF_MIN, latestAccounts, monthly, oneOffCandidates, oneOffTotals, paypayAnalysis, pointSummary,
 } from '../core/analytics.js';
 import { learnKeyFor } from '../core/categorize.js';
 import { withCategoryEdit } from '../core/ledger.js';
@@ -353,6 +353,7 @@ function more(ctx) {
   const items = [
     ['review', '要確認', 'alert', n ? `${n}件` : 'なし'],
     ['uncat', '未分類の整理', 'list', '取引先ごとにまとめて分類'],
+    ['oneoff', '一度きりの入出金', 'gift', '年間の収支から分けて見る大口'],
     ['paypay', 'PayPay', 'card', '店別ランキング・支払い方法・カード照合'],
     ['calendar', 'カレンダー', 'calendar', '日別の収入・支出'],
     ['budget', '目標', 'target', '大分類・中分類ごとの月の目標金額'],
@@ -569,6 +570,7 @@ function editTx(ctx, t) {
     const autoFixed = fixedCostPlan(ctx.state.ledger.transactions, {}).items.some((x) => x.key === fKey);
     const isFixed = fo0[fKey] === 'include' || (autoFixed && fo0[fKey] !== 'exclude');
     const fixedChk = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: isFixed }));
+    const oneOffChk = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: !!t.oneOff }));
     const editable = t.kind !== 'transfer' && t.kind !== 'point';
     const linked = t.linkedId ? ctx.state.ledger.byId.get(t.linkedId) : null;
     return h(
@@ -589,6 +591,7 @@ function editTx(ctx, t) {
             else delete fo[fKey];
             u = { ...u, fixedOverrides: fo };
           }
+          if (oneOffChk.checked !== !!t.oneOff) u = withOneOff(u, t.id, oneOffChk.checked ? 'yes' : 'no');
           const memos = { ...u.memos };
           if (memo.value.trim()) memos[t.id] = memo.value.trim();
           else delete memos[t.id];
@@ -626,10 +629,65 @@ function editTx(ctx, t) {
             '固定費に含める（同じ取引先・同じ口座の支出）',
           )
         : null,
+      editable ? h('label', { class: 'radio' }, oneOffChk, '一度きりの入出金（「一度きりを除く収支」に含めない）') : null,
       h('label', null, 'メモ', memo),
       h('div', { class: 'actions' }, h('button', { type: 'button', onclick: () => close() }, '閉じる'), h('button', { type: 'submit', class: 'primary' }, '保存')),
     );
   });
+}
+
+// ======================= 一度きりの入出金 =======================
+/** @param {Ctx['state']['user']} u @param {string} id @param {'yes'|'no'|null} mark */
+function withOneOff(u, id, mark) {
+  const oneOffs = { ...(u.oneOffs ?? {}) };
+  if (mark) oneOffs[id] = mark;
+  else delete oneOffs[id];
+  return { ...u, oneOffs };
+}
+
+/** 大口で毎年は出てこない入出金に印を付け、年間の収支を「そのまま」と「一度きりを除く」で見る。 @param {Ctx} ctx */
+function oneoff(ctx) {
+  if (!ctx.state.files.length) return empty(ctx);
+  const cash = (ctx.state.settings.basis ?? 'use') === 'cash';
+  const txs = cash ? cashBasis(ctx.state.ledger.transactions) : ctx.state.ledger.transactions;
+  const sums = summarizeBy(txs, 'year');
+  const years = [...sums.keys()].reverse();
+  const y = ctx.route().params.get('y') ?? '';
+  const year = years.includes(y) ? y : years[0];
+  const R = periodRange('year', year);
+  const inYear = (/** @type {Tx} */ t) => t.date >= R.from && t.date <= R.to;
+  const net = sums.get(year)?.net ?? 0;
+  const oo = oneOffTotals(txs, R);
+  const marked = txs.filter((t) => t.oneOff && inYear(t));
+  const cands = oneOffCandidates(txs, ctx.state.user.oneOffs ?? {}).filter(inYear);
+  const mark = (/** @type {Tx} */ t, /** @type {'yes'|'no'|null} */ m) => ctx.saveUser(withOneOff(ctx.state.user, t.id, m));
+  const row = (/** @type {Tx} */ t, /** @type {Node[]} */ actions) =>
+    h('li', null, h('div', { class: 'review-head' }, h('span', null, `${t.date.slice(5).replace('-', '/')} ${t.description}`), money(t.amount)), h('div', { class: 'hint' }, `${t.category}／${t.subcategory}・${t.account}`), h('div', { class: 'actions left' }, actions));
+  return h(
+    'div',
+    { class: 'stack' },
+    card(
+      '年間の収支',
+      h('label', null, '年', h('select', { onchange: (/** @type {Event} */ e) => ctx.go('oneoff', { y: /** @type {HTMLSelectElement} */ (e.target).value }) }, years.map((k) => h('option', { value: k, selected: k === year }, `${k}年`)))),
+      h(
+        'dl',
+        { class: 'summary oneoff-sum' },
+        h('dt', null, 'そのままの収支'), h('dd', null, money(net)),
+        h('dt', null, '一度きりの収入'), h('dd', null, h('span', { class: 'money' }, formatYen(oo.income))),
+        h('dt', null, '一度きりの支出'), h('dd', null, h('span', { class: 'money' }, formatYen(oo.expense))),
+        h('dt', { class: 'total' }, '一度きりを除く収支'), h('dd', { class: 'total' }, money(net - oo.net)),
+      ),
+      h('p', { class: 'hint' }, `${cash ? '引き落とし日で集計（マネフォ基準）' : '使った日で集計'}。候補以外の明細も、入出金から開いて「一度きり」にできます。`),
+    ),
+    card(
+      `候補（${cands.length}件）`,
+      h('p', { class: 'hint' }, `${formatYen(ONE_OFF_MIN)}以上で、同じ相手の同じくらいの金額がほかの月にないものです。選ぶまで収支は変わりません。`),
+      cands.length
+        ? h('ul', { class: 'review-list' }, cands.map((t) => row(t, [h('button', { onclick: () => mark(t, 'yes') }, '一度きり'), h('button', { onclick: () => mark(t, 'no') }, 'ふだんの収支')])))
+        : h('p', null, 'この年の候補はありません。'),
+    ),
+    marked.length ? card(`一度きりにした明細（${marked.length}件）`, h('ul', { class: 'review-list' }, marked.map((t) => row(t, [h('button', { onclick: () => mark(t, null) }, '印を外す')])))) : null,
+  );
 }
 
 // ======================= 家計簿 =======================
@@ -825,6 +883,12 @@ function analysis(ctx) {
       openCategory(category, sub, /** @type {HTMLElement} */ (e.currentTarget));
     },
   });
+  // 一度きりを除く収支（印を付けた明細が期間内にあるときだけ）
+  const oo = oneOffTotals(txs, P);
+  const ooNet = (cur?.net ?? 0) - oo.net;
+  const oneOffLine = oo.count
+    ? h('a', { class: 'fixed-line oneoff-line', href: `#/oneoff${P.scale === 'all' ? '' : `?y=${P.key.slice(0, 4)}`}` }, h('span', null, `一度きり ${oo.count}件を除く収支`), h('span', { class: `money ${ooNet < 0 ? 'neg' : 'pos'}` }, formatSignedYen(ooNet)))
+    : null;
   // うち固定費（全期間では出さない）
   let fixedLine = null;
   if (P.scale !== 'all' && (cur?.expense ?? 0) > 0) {
@@ -854,6 +918,7 @@ function analysis(ctx) {
         h('dt', null, '支出'), h('dd', null, sumExpense),
         h('dt', { class: 'total' }, '収支'), h('dd', { class: 'total' }, sumNet),
       ),
+      oneOffLine,
       fixedLine,
       h('p', { class: 'hint' }, cash ? '引き落とし日で集計（マネフォ基準）' : '使った日で集計（PayPay は店ごと）', ' ・ ', h('a', { href: '#/more' }, '変更')),
       prev ? h('p', { class: 'hint' }, `${PREV_NAME[P.scale]}：収入 ${formatYen(prev.income)} ／ 支出 ${formatYen(prev.expense)}（支出 ${changeText(cur?.expense ?? 0, prev.expense)}）`) : null,
@@ -945,7 +1010,7 @@ function analysis(ctx) {
       ),
     ),
   );
-  const root = h('div', { class: 'stack' }, periodControl(ctx, '', P), body);
+  const root = h('div', { class: 'stack' }, periodControl(ctx, '', P), saveNotice(ctx), body);
   const canGo = (/** @type {-1|1} */ dir) => {
     if (P.scale === 'all') return false;
     const k = shiftPeriod(P.scale, P.key, dir);
@@ -1556,9 +1621,10 @@ function data(ctx) {
       '取り込み',
       h('p', null, 'マネーフォワードの JSON（mf-*.json）と PayPay の取引履歴 CSV（paypay-*.csv）を選んでください。まとめて選択でき、同じファイルを何度取り込んでも重複しません。'),
       h('label', { class: 'dropzone', for: 'file-input', tabindex: 0, onkeydown: (/** @type {KeyboardEvent} */ e) => (e.key === 'Enter' || e.key === ' ') && picker.click() }, h('strong', null, 'ファイルを選択'), h('span', null, 'またはここにドラッグ＆ドロップ'), picker),
-      h('p', { class: 'hint' }, 'データはこの端末のブラウザ内（IndexedDB）にのみ保存され、外部には送信されません。Android ではファイルアプリや PayPay の「共有」からこのアプリを選んで取り込むこともできます（ホーム画面に追加した場合）。'),
+      h('p', { class: 'hint' }, '明細と残高はこの端末のブラウザ内（IndexedDB）にのみ保存され、外部には送信されません。Android ではファイルアプリや PayPay の「共有」からこのアプリを選んで取り込むこともできます（ホーム画面に追加した場合）。'),
     ),
     driveCard(ctx),
+    driveSaveCard(ctx),
     card(
       `取り込み済みファイル（${ctx.state.files.length}）`,
       h(
@@ -1656,6 +1722,35 @@ function data(ctx) {
   );
 }
 
+/** 保存していない変更が長く残っているときの知らせ。 @param {Ctx} ctx */
+function saveNotice(ctx) {
+  if (!ctx.saveNeedsAttention()) return null;
+  return h('button', { class: 'notice', onclick: () => ctx.startDriveSave() }, h('span', null, ctx.state.save.conflict ? 'Drive に別の端末の保存があります' : `分類などの未保存の変更 ${ctx.unsavedCount()}件`), h('span', null, ctx.state.save.conflict ? '確認する' : '保存する'));
+}
+
+/** 分類などの Drive への自動保存。 @param {Ctx} ctx */
+function driveSaveCard(ctx) {
+  const on = !!ctx.state.settings.driveSave;
+  const s = ctx.state.save;
+  const n = on ? ctx.unsavedCount() : 0;
+  return card(
+    '分類などを Drive に自動保存',
+    h('p', null, 'カテゴリの分類、明細ごとの手直し、メモ、対応付け、固定費・一度きりの指定、目標金額を保存します。明細や残高は含みません。'),
+    on
+      ? h('p', null, s.conflict ? '▲ Drive に別の端末の保存があります。「今すぐ保存」を押すと、どちらを使うか選べます。' : `前回の保存：${s.at ? new Date(s.at).toLocaleString('ja-JP') : 'まだありません'}${n ? `／未保存の変更 ${n}件` : '／すべて保存済み'}`)
+      : null,
+    h(
+      'div',
+      { class: 'actions left' },
+      h('button', { class: 'primary', disabled: !ctx.clientId(), onclick: () => ctx.startDriveSave() }, on ? '今すぐ保存' : '自動保存を始める'),
+      h('button', { disabled: !ctx.clientId(), onclick: () => ctx.restoreFromDrive() }, 'Drive から復元'),
+      on ? h('button', { onclick: () => ctx.saveSettings({ ...ctx.state.settings, driveSave: false }) }, '自動保存をやめる') : null,
+    ),
+    h('p', { class: 'hint' }, `「Drive から取り込む」を押したときと、その後のログインが有効な間（約1時間）に変更したときに保存します。アプリを閉じている間は保存されません。保存先はマイドライブの「${CONFIG.driveSaveFolderName}」で、最新版と月ごとの控え12か月分を残します。`),
+    h('p', { class: 'hint' }, '書き込みの許可（drive.file）は、このアプリが作ったファイルだけに限られます。'),
+  );
+}
+
 /** Google Drive からの取り込み設定と実行。 @param {Ctx} ctx */
 function driveCard(ctx) {
   const st = ctx.state.settings;
@@ -1673,7 +1768,7 @@ function driveCard(ctx) {
       ctx.driveSignedIn() ? h('button', { onclick: () => ctx.signOutDrive() }, 'ログアウト（許可を取り消す）') : null,
     ),
     h('p', { class: 'hint' }, st.driveSyncedAt ? `前回: ${new Date(st.driveSyncedAt).toLocaleString('ja-JP')}（取り込み済み ${seen}ファイル）` : 'まだ Drive から取り込んでいません。'),
-    h('p', { class: 'hint' }, 'Google へのログインは読み取り専用（drive.readonly）で、許可はこの画面を開いている間だけ有効です（保存しません）。Drive から読み込んだ内容は、手動取り込みと同じくこの端末内にだけ保存されます。'),
+    h('p', { class: 'hint' }, '取り込みは読み取り専用（drive.readonly）で、許可はこの画面を開いている間だけ有効です（保存しません）。Drive から読み込んだ内容は、手動取り込みと同じくこの端末内にだけ保存されます。'),
     h(
       'details',
       { open: !ctx.clientId() },
@@ -1710,4 +1805,4 @@ function driveCard(ctx) {
 }
 
 /** @type {Record<string, (ctx: Ctx) => Node>} */
-export const views = { '': analysis, tx: transactions, accounts, analysis, calendar, paypay, budget, fixed, review, data, assets, more, uncat };
+export const views = { '': analysis, tx: transactions, accounts, analysis, calendar, paypay, budget, fixed, review, data, assets, more, uncat, oneoff };

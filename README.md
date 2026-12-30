@@ -20,6 +20,7 @@
 | カレンダー | 日別の収入・支出 |
 | PayPay | 店別ランキング、支払い方法別（クレジット／残高／ポイント）内訳、月別推移、ポイントの増減、PayPayカード引き落としの照合表 |
 | 目標 | 大分類・中分類ごとの月の目標金額と消化率（過去3か月平均を目安として表示） |
+| 一度きりの入出金 | 毎年は出てこない大口の収入・支出に印を付け、年間の収支を「そのまま」と「一度きりを除く」で見る。候補は自動で出し、決めるのは本人 |
 | 未分類の整理 | 未分類の明細を取引先ごとにまとめて分類 |
 | 要確認 | 自動で対応付けできなかったチャージ・引き落とし等を一覧化し、手動で対応付け・確定 |
 | データ | 取り込み（ファイル選択・ドラッグ＆ドロップ・Android の共有メニュー・Google Drive）、取り込み済みファイル、バックアップ（任意でパスワード暗号化）、全削除 |
@@ -74,8 +75,9 @@
 
 ## セキュリティ
 
-- データは IndexedDB にのみ保存し、外部へ送信しない。CSP の `connect-src` は自ドメインと、Drive 取り込み用の `accounts.google.com/gsi/`・`www.googleapis.com` だけ（Drive へは読み取りの要求のみで、データを送ることはない）
-- Drive 取り込みは Google Identity Services のトークンモデル。スコープは `drive.readonly`、クライアントシークレットなし、アクセストークンはメモリにだけ保持（保存しない）、読むのは「家計データ連携」フォルダ内の `mf-*` / `paypay-*` だけ。OAuth 同意画面はテストモード・テストユーザーは本人のみ、承認済み生成元は `https://isshin0929.github.io` のみ
+- データは IndexedDB にのみ保存し、下の自動保存を除いて外部へ送信しない。CSP の `connect-src` は自ドメインと、Drive 取り込み用の `accounts.google.com/gsi/`・`www.googleapis.com` だけ（家計データの送信先は、本人が自動保存を始めた場合の本人の Drive だけ）
+- Drive 取り込みは Google Identity Services のトークンモデル。スコープは `drive.readonly`（分類などの自動保存を始めたときだけ `drive.file` を追加）、クライアントシークレットなし、アクセストークンはメモリにだけ保持（保存しない）、読むのは「家計データ連携」フォルダ内の `mf-*` / `paypay-*` だけ。OAuth 同意画面はテストモード・テストユーザーは本人のみ、承認済み生成元は `https://isshin0929.github.io` のみ
+- 分類などの自動保存（任意・既定はオフ）：分類・手直し・メモ・対応付け・固定費と一度きりの指定・目標金額だけを、本人の Drive の専用フォルダ「家計アプリ_保存データ」に保存する。明細と残高は送らない。`drive.file` で書き込めるのはアプリが作ったファイルだけ。最新版と月ごとの控え12か月分を残し、別の端末の保存があるときは本人が選ぶまで上書きしない
 - 外部由来の文字列（店名・内容など）はすべて `textContent` で表示し、`innerHTML` は使わない
 - CSP（`script-src 'self' https://accounts.google.com/gsi/client` ほか）を `index.html` の `<meta>` で設定。iframe 内での表示は拒否。Google 公式のログイン機能以外のサードパーティスクリプト・解析タグはなし（ログイン機能も Drive を使うときだけ読み込む）
 - CSV 書き出しでは、`=` `+` `-` `@` で始まるセルを無害化する（表計算ソフトでの数式実行対策）
@@ -102,11 +104,13 @@ src/
   app.js              状態・ルーティング・取り込み
   config.js           設定（Google OAuth クライアント ID・取り込み元フォルダ名）
   drive.js            Google Drive からの取り込み
+  drive-save.js       分類などの Google Drive への保存・復元
   core/parse.js       MF JSON・PayPay CSV の解析、取引方法の分解
   core/ledger.js      台帳の構築（重複排除・突合・カテゴリ付け）
   core/analytics.js   集計（月次・前月比・カレンダー・予算・固定費・PayPay 分析・資産推移）
   core/categorize.js  MF カテゴリ体系・初期分類ルール・辞書
   core/backup.js      バックアップ（暗号化）
+  core/settings-sync.js  Drive に保存する設定の形式と比較
   core/csv.js         CSV 解析・書き出し
   store/db.js         IndexedDB
   ui/                 画面・SVG グラフ・DOM ヘルパー

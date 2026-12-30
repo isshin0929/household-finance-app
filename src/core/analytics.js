@@ -766,3 +766,49 @@ export function fixedMonthly(txs, items) {
   }
   return out;
 }
+
+/** 一度きりの候補にする金額の下限 */
+export const ONE_OFF_MIN = 100000;
+
+/**
+ * 一度きりの入出金の候補（大口で、同じ相手・同じ向きの大口がほかの月に出てこないもの）。
+ * 賞与や学費のように毎年ある入出金は、別の年にも出てくるので候補にならない（1年分しかデータがなければ候補に出る）。
+ * カードの引き落とし・ATM は中身が分からないので除く。印を付けた・「ふだんの収支」にした明細も除く。
+ * @param {Tx[]} txs
+ * @param {Record<string, 'yes'|'no'>} [marks]
+ * @returns {Tx[]} 新しい順
+ */
+export function oneOffCandidates(txs, marks = {}) {
+  /** @type {Map<string, Tx[]>} */
+  const groups = new Map();
+  const big = txs.filter((t) => (t.kind === 'expense' || t.kind === 'income') && Math.abs(t.amount) >= ONE_OFF_MIN / 2);
+  const keyOf = (/** @type {Tx} */ t) => `${t.kind}|${fixedKeyOf(t)}`;
+  for (const t of big) groups.set(keyOf(t), [...(groups.get(keyOf(t)) ?? []), t]);
+  return big
+    .filter((t) => {
+      const a = Math.abs(t.amount);
+      if (a < ONE_OFF_MIN || marks[t.id] || /カード引き落とし|ATM/.test(t.subcategory)) return false;
+      return !(groups.get(keyOf(t)) ?? []).some((o) => {
+        const r = Math.abs(o.amount) / a;
+        return monthOf(o.date) !== monthOf(t.date) && r >= 0.5 && r <= 2;
+      });
+    })
+    .sort((x, y) => (x.date < y.date ? 1 : -1));
+}
+
+/**
+ * 一度きりの入出金の合計（期間内の収支から除く分）。
+ * @param {Tx[]} txs @param {{from: string, to: string}} range
+ */
+export function oneOffTotals(txs, range) {
+  let income = 0;
+  let expense = 0;
+  let count = 0;
+  for (const t of txs) {
+    if (!t.oneOff || !isCashflow(t) || t.date < range.from || t.date > range.to) continue;
+    income += incomeOf(t);
+    expense += expenseOf(t);
+    count++;
+  }
+  return { income, expense, net: income - expense, count };
+}

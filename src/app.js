@@ -11,6 +11,8 @@ import { icon } from './ui/icons.js';
 import { busyLine, closeSheet, playEnter } from './ui/motion.js';
 import { CONFIG } from './config.js';
 import * as drive from './drive.js';
+import * as driveSave from './drive-save.js';
+import { countSettings, diffSettings, makeSettingsFile, parseSettingsFile, pickSettings } from './core/settings-sync.js';
 
 /**
  * @typedef {import('./core/ledger.js').StoredFile} StoredFile
@@ -22,12 +24,22 @@ import * as drive from './drive.js';
  * @property {Record<string, number>} budgets
  * @property {import('./core/ledger.js').Ledger} ledger
  * @property {Settings} settings
+ * @property {SaveState} save
+ *
+ * @typedef {object} SaveState  Drive への自動保存の状況（この端末だけに覚えておく）
+ * @property {import('./core/settings-sync.js').SettingsData} [data]  最後に保存（または復元）した内容
+ * @property {string} [md5]         そのときの最新版の md5
+ * @property {string} [at]          最後に保存した日時
+ * @property {string} [dirtySince]  保存していない変更ができた日時
+ * @property {boolean} [conflict]   Drive に別の保存がある
+ * @property {import('./drive-save.js').KnownIds} [known]
  *
  * @typedef {object} Settings
  * @property {string} [googleClientId]  CONFIG.googleClientId が空のときに使う
  * @property {string} [driveFolderId]   空ならフォルダ名で探す
  * @property {Record<string, string>} [driveSeen]  Drive ファイル ID → 取り込んだ版（md5）
  * @property {string} [driveSyncedAt]
+ * @property {boolean} [driveSave]  分類などを Drive に自動保存する
  * @property {'cash'|'use'} [basis]  家計簿の集計基準（既定は使った日 = use）
  */
 
@@ -38,6 +50,7 @@ const state = {
   budgets: {},
   ledger: buildLedger([], emptyUserState()),
   settings: {},
+  save: {},
 };
 
 /** 使うクライアント ID（コードの定数が優先、なければ設定画面の値）。 */
@@ -65,18 +78,196 @@ async function syncDrive() {
   syncing = true;
   busyLine(true);
   try {
-    await drive.getToken(id); // ポップアップを開くため最初に呼ぶ
+    await drive.getToken(id, { save: !!state.settings.driveSave }); // ポップアップを開くため最初に呼ぶ
     toast('Drive を確認しています…');
     const r = await drive.fetchNewFiles({ folderId: state.settings.driveFolderId, folderName: CONFIG.driveFolderName, seen: state.settings.driveSeen ?? {} });
     if (r.items.length) await importTexts(r.items);
     else toast(`新しいファイルはありません（フォルダ内 ${r.total}ファイル）`);
     await saveSettings({ ...state.settings, driveSeen: r.seen, driveSyncedAt: new Date().toISOString() });
+    if (state.settings.driveSave) await saveToDrive(true);
   } catch (e) {
     if (!drive.gisReady()) drive.loadGis().catch(() => {});
     toast(e instanceof Error ? e.message : String(e), 'error');
   } finally {
     syncing = false;
     busyLine(false);
+  }
+}
+
+/** いまの設定（保存対象だけ）。 */
+const currentSettings = () => pickSettings(state.user, state.budgets);
+const NO_SETTINGS = pickSettings({}, {});
+/** まだ Drive に保存していない変更の件数。 */
+function unsavedCount() {
+  return diffSettings(currentSettings(), state.save.data ?? NO_SETTINGS);
+}
+/** 保存していない変更が7日以上たっている、または別の端末の保存とぶつかっている。 */
+function saveNeedsAttention() {
+  if (!state.settings.driveSave) return false;
+  if (state.save.conflict) return true;
+  return !!state.save.dirtySince && Date.now() - Date.parse(state.save.dirtySince) >= 7 * 86400000 && unsavedCount() > 0;
+}
+const deviceName = () => (/Android/.test(navigator.userAgent) ? 'Android' : /iPhone|iPad/.test(navigator.userAgent) ? 'iPhone／iPad' : 'PC');
+
+/** @param {SaveState} s */
+async function setSave(s) {
+  state.save = s;
+  await db.setKV('driveSave', s);
+}
+
+/** 復元した設定を使う。 @param {import('./core/settings-sync.js').SettingsData} d */
+async function applySettings(d) {
+  state.user = { ...emptyUserState(), dismissed: {}, ...d.user };
+  state.budgets = d.budgets;
+  await db.setKV('user', state.user);
+  await db.setKV('budgets', state.budgets);
+  rebuild();
+}
+
+let saving = false;
+let saveTimer = 0;
+/** 変更のあと少し待って自動で保存する（ログインが有効な間だけ）。 */
+async function settingsChanged() {
+  if (!state.settings.driveSave) return;
+  if (!state.save.dirtySince && unsavedCount()) await setSave({ ...state.save, dirtySince: new Date().toISOString() });
+  if (!drive.canSave() || state.save.conflict) return;
+  clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => saveToDrive(false), 5000);
+}
+
+/**
+ * 設定を Drive に保存する。
+ * @param {boolean} interactive ボタン操作から呼ばれたか（別の端末の保存とぶつかったときに確認を出す）
+ */
+async function saveToDrive(interactive) {
+  if (saving) return;
+  if (!drive.canSave()) {
+    if (interactive) toast('Drive への保存が許可されていないため、分類などは保存していません（取り込みはできます）', 'error');
+    return;
+  }
+  clearTimeout(saveTimer);
+  saving = true;
+  let ok = false;
+  try {
+    const data = currentSettings();
+    if (state.save.md5 && !state.save.conflict && !unsavedCount()) {
+      // 変更がなくても、別の端末の新しい保存があれば知らせる
+      const latest = interactive ? await driveSave.findLatest(state.save.known ?? {}) : null;
+      if (!latest || latest.md5Checksum === state.save.md5) return;
+      await resolveConflict(latest);
+      return;
+    }
+    const r = await driveSave.saveSettingsFile({ known: state.save.known ?? {}, text: makeSettingsFile(data, deviceName()), expectedMd5: state.save.md5 });
+    if (r.status === 'conflict') {
+      await setSave({ ...state.save, conflict: true });
+      if (interactive) await resolveConflict(r.remote);
+      return;
+    }
+    await setSave({ data, md5: r.md5, at: new Date().toISOString(), known: r.known });
+    ok = true;
+    if (interactive) toast('分類などを Drive に保存しました');
+  } catch (e) {
+    if (interactive) toast(`Drive に保存できませんでした：${e instanceof Error ? e.message : String(e)}`, 'error');
+  } finally {
+    saving = false;
+    if (interactive) render();
+  }
+  // 保存している間に変更があれば、もう一度保存する（失敗したときは、次の変更か取り込みのときにやり直す）
+  if (ok && unsavedCount()) await settingsChanged();
+}
+
+/** Drive に別の保存があるとき、どちらを使うかを本人が選ぶ。使わない方は控えとして Drive に残す。 @param {import('./drive-save.js').SavedFile} remote */
+async function resolveConflict(remote) {
+  const text = await driveSave.readSaved(remote.id);
+  const file = parseSettingsFile(text);
+  const mine = currentSettings();
+  const known = { ...(state.save.known ?? {}), latestId: remote.id };
+  const now = new Date().toISOString();
+  const done = (/** @type {import('./core/settings-sync.js').SettingsData} */ d) => setSave({ data: d, md5: remote.md5Checksum, at: file.savedAt || now, known });
+  if (!diffSettings(mine, file.data)) return done(file.data);
+  if (!countSettings(mine)) {
+    await applySettings(file.data);
+    await done(file.data);
+    toast('Drive に保存してあった分類などを読み込みました');
+    return;
+  }
+  const pick = await dialog('Drive に別の保存があります', (close) =>
+    h(
+      'div',
+      null,
+      h('p', null, `Drive：${file.savedAt ? new Date(file.savedAt).toLocaleString('ja-JP') : '日時不明'}に${file.device || '別の端末'}で保存（${countSettings(file.data)}件）`),
+      h('p', null, `この端末：${countSettings(mine)}件（違い ${diffSettings(mine, file.data)}件）`),
+      h('p', { class: 'hint' }, '使わなかった方も、控えとして Drive に残します。'),
+      h(
+        'div',
+        { class: 'actions' },
+        h('button', { onclick: () => close() }, 'あとで'),
+        h('button', { onclick: () => close('mine') }, 'この端末の内容を使う'),
+        h('button', { class: 'primary', onclick: () => close('drive') }, 'Drive の内容を使う'),
+      ),
+    ),
+  );
+  if (!pick) {
+    await setSave({ ...state.save, conflict: true });
+    return;
+  }
+  const folderId = await driveSave.saveCopy(known, pick === 'drive' ? makeSettingsFile(mine, deviceName()) : text);
+  known.folderId = folderId;
+  if (pick === 'drive') {
+    await applySettings(file.data);
+    await done(file.data);
+    toast('Drive の内容に置き換えました');
+    return;
+  }
+  const r = await driveSave.saveSettingsFile({ known, text: makeSettingsFile(mine, deviceName()), expectedMd5: remote.md5Checksum });
+  if (r.status === 'conflict') throw new Error('Drive の保存がもう一度変わりました。やり直してください');
+  await setSave({ data: mine, md5: r.md5, at: now, known: r.known });
+  toast('この端末の内容を Drive に保存しました');
+}
+
+/** 自動保存を始める／今すぐ保存する（ボタンから呼ぶ）。 */
+async function startDriveSave() {
+  try {
+    await drive.getToken(clientId(), { save: true });
+    if (!drive.canSave()) throw new Error('Drive への保存が許可されませんでした。ログイン画面で、このアプリが作るファイルへのアクセスにチェックを入れてください');
+    if (!state.settings.driveSave) await saveSettings({ ...state.settings, driveSave: true });
+    await saveToDrive(true);
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), 'error');
+  }
+}
+
+/** Drive の保存データから選んで復元する（ボタンから呼ぶ）。 */
+async function restoreFromDrive() {
+  if (saving) return;
+  try {
+    await drive.getToken(clientId(), { save: true });
+    if (!drive.canSave()) throw new Error('Drive への保存が許可されていません');
+    const list = await driveSave.listSaved(state.save.known ?? {});
+    if (!list.length) {
+      toast('Drive に保存データがありません');
+      return;
+    }
+    const id = await dialog('Drive から復元', (close) => {
+      const sel = /** @type {HTMLSelectElement} */ (h('select', { 'aria-label': '保存データ' }, list.map((f) => h('option', { value: f.id }, `${f.name.replace(/^家計アプリ設定_|\.json$/g, '')}（${new Date(f.modifiedTime).toLocaleString('ja-JP')}）`))));
+      return h(
+        'div',
+        null,
+        h('p', null, '分類・手直し・メモ・目標などを、選んだ保存データの内容で置き換えます。明細や残高は変わりません。今の内容は控えとして Drive に残します。'),
+        h('label', null, '保存データ', sel),
+        h('div', { class: 'actions' }, h('button', { onclick: () => close() }, 'やめる'), h('button', { class: 'primary', onclick: () => close(sel.value) }, '復元')),
+      );
+    });
+    if (!id) return;
+    const file = parseSettingsFile(await driveSave.readSaved(id));
+    const mine = currentSettings();
+    if (countSettings(mine)) await driveSave.saveCopy(state.save.known ?? {}, makeSettingsFile(mine, deviceName()));
+    await applySettings(file.data);
+    toast(`復元しました（${countSettings(file.data)}件）`);
+    render();
+    await settingsChanged();
+  } catch (e) {
+    toast(e instanceof Error ? e.message : String(e), 'error');
   }
 }
 
@@ -96,11 +287,11 @@ const TABS = /** @type {const} */ ([
   ['more', 'メニュー', 'menu'],
 ]);
 /** メニューから開く画面（タブはメニューを光らせる） */
-const MENU_PAGES = ['paypay', 'calendar', 'budget', 'review', 'data', 'uncat'];
+const MENU_PAGES = ['paypay', 'calendar', 'budget', 'review', 'data', 'uncat', 'oneoff'];
 /** 画面の見出し */
 const TITLES = /** @type {Record<string, string>} */ ({
   '': '家計簿', analysis: '家計簿', tx: '入出金', accounts: '口座', assets: '資産', more: 'メニュー',
-  paypay: 'PayPay', calendar: 'カレンダー', budget: '目標', fixed: '固定費', review: '要確認', data: 'データ', uncat: '未分類の整理',
+  paypay: 'PayPay', calendar: 'カレンダー', budget: '目標', fixed: '固定費', review: '要確認', data: 'データ', uncat: '未分類の整理', oneoff: '一度きりの入出金',
 });
 
 function rebuild() {
@@ -188,6 +379,7 @@ async function restoreBackup(text) {
     for (const f of b.files) await db.putFile(f);
     for (const [k, v] of Object.entries(b.kv)) await db.setKV(k, v);
     await load();
+    await settingsChanged();
     toast('バックアップから復元しました');
   } catch (e) {
     toast(e instanceof Error ? e.message : String(e), 'error');
@@ -211,6 +403,7 @@ async function saveUser(u) {
   state.user = u;
   await db.setKV('user', u);
   rebuild();
+  await settingsChanged();
   render();
 }
 
@@ -218,6 +411,7 @@ async function saveUser(u) {
 async function saveBudgets(b) {
   state.budgets = b;
   await db.setKV('budgets', b);
+  await settingsChanged();
   render();
 }
 
@@ -239,6 +433,7 @@ async function load() {
   state.user = { ...emptyUserState(), dismissed: {}, ...((await db.getKV('user')) ?? {}) };
   state.budgets = (await db.getKV('budgets')) ?? {};
   state.settings = (await db.getKV('settings')) ?? {};
+  state.save = (await db.getKV('driveSave')) ?? {};
   rebuild();
   render();
 }
@@ -261,7 +456,7 @@ function go(path, params) {
   location.hash = `#/${path}${qs ? `?${qs}` : ''}`;
 }
 
-const ctx = { state, clientId, saveSettings, syncDrive, signOutDrive, driveSignedIn: drive.signedIn, saveUser, saveBudgets, importTexts, removeFile, clearEverything, categoryOptions, openReviews, go, route, render, confirmDialog };
+const ctx = { state, clientId, saveSettings, syncDrive, startDriveSave, restoreFromDrive, unsavedCount, saveNeedsAttention, signOutDrive, driveSignedIn: drive.signedIn, saveUser, saveBudgets, importTexts, removeFile, clearEverything, categoryOptions, openReviews, go, route, render, confirmDialog };
 /** @typedef {typeof ctx} Ctx */
 
 /** 直前に表示した画面 */
