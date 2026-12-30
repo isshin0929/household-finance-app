@@ -10,6 +10,7 @@ import {
 import { learnKeyFor } from '../core/categorize.js';
 import { withCategoryEdit } from '../core/ledger.js';
 import { toCsv } from '../core/csv.js';
+import { aiReport } from '../core/ai-export.js';
 import * as LB from '../core/lookback.js';
 import { SELF_WINDOW_DAYS } from '../core/transfers.js';
 import { makeBackup } from '../core/backup.js';
@@ -539,6 +540,64 @@ function assetHoldings(L) {
 }
 
 // ======================= メニュー =======================
+/** AI に渡すデータの期間（年数。0 = 全期間） */
+let aiYears = 3;
+/** AI に渡すデータを作る画面。端末の中で作り、自動では送信しない。 @param {Ctx} ctx */
+function aiPage(ctx) {
+  if (!ctx.state.files.length) return empty(ctx);
+  const s = ctx.state;
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const text = aiReport(s.ledger, { today, cash: (s.settings.basis ?? 'use') === 'cash', years: aiYears, budgets: s.budgets, fixedOverrides: s.user.fixedOverrides });
+  const name = `kakeibo-ai-${today}.md`;
+  const copy = async (/** @type {string} */ v, /** @type {string} */ done) => {
+    try {
+      await navigator.clipboard.writeText(v);
+      toast(done);
+    } catch {
+      toast('コピーできませんでした', 'error');
+    }
+  };
+  const file = new File([text], name.replace(/md$/, 'txt'), { type: 'text/plain' });
+  const canShare = !!navigator.canShare?.({ files: [file] });
+  const share = async () => {
+    try {
+      await navigator.share({ files: [file] });
+    } catch (e) {
+      if (/** @type {Error} */ (e).name !== 'AbortError') toast('共有できませんでした。ファイルに保存してください', 'error');
+    }
+  };
+  const asks = ['去年より増えた費用を、大きい順に教えて。季節の影響と分けて説明して。', '電気・ガス・水道と食料品は、同じ季節どうしで比べるとどう変わった？', '来年、年間で黒字にするには月いくら改善が必要？ 見直す候補を3つ挙げて。', '今年1年のまとめを、良かった点・気になる点・来年の目標の順で書いて。'];
+  return h(
+    'div',
+    { class: 'stack' },
+    h(
+      'section',
+      { class: 'card' },
+      h('h2', null, '集計した数字を1つのファイルにします'),
+      h('p', { class: 'hint' }, '入るもの：月・年ごとの収支、費目ごとの支出、収入、固定費、一度きり、資産の推移、目標、記録が足りない期間の注意書き。'),
+      h('p', { class: 'hint' }, '入らないもの：口座名、店名、1件ごとの明細、メモ。一度きりの印を付けたものだけは、月・分類・金額が1件ずつ入ります。'),
+      h('div', { class: 'seg wide', role: 'group', 'aria-label': '期間' }, [[2, '2年'], [3, '3年'], [0, '全期間']].map(([n, label]) => h('button', { class: aiYears === n ? 'on' : null, 'aria-pressed': String(aiYears === n), onclick: () => { aiYears = Number(n); ctx.render(); } }, String(label)))),
+      h(
+        'div',
+        { class: 'actions left' },
+        canShare ? h('button', { class: 'primary', onclick: share }, 'AIアプリに共有') : null,
+        h('button', { class: canShare ? null : 'primary', onclick: () => download(name, text, 'text/markdown') }, 'ファイルに保存'),
+        h('button', { onclick: () => copy(text, '全文をコピーしました') }, '全文をコピー'),
+      ),
+      h('p', { class: 'hint' }, `約${(text.length / 10000).toFixed(1)}万文字。このアプリからは送信しません。収入や資産の額が入るので、渡す相手のAIサービスはご自身で選んでください。`),
+      h('details', { class: 'table-toggle' }, h('summary', null, '中身を確かめる'), h('pre', { class: 'ai-text', tabindex: '0' }, text)),
+    ),
+    h(
+      'section',
+      { class: 'card' },
+      h('h2', null, '質問の例'),
+      h('p', { class: 'hint' }, '押すとコピーします。データを渡したあとに貼り付けてください。'),
+      h('ul', { class: 'ask-list' }, asks.map((q) => h('li', null, h('button', { onclick: () => copy(q, '質問をコピーしました') }, q)))),
+    ),
+  );
+}
+
 /** 画面の色の切り替え。適用は src/theme.js が行う。 */
 function themeCard() {
   let cur = 'auto';
@@ -597,6 +656,7 @@ function more(ctx) {
       ['calendar', 'カレンダー', 'calendar', '日別の収入・支出'],
       ['paypay', 'PayPay', 'card', '店別ランキング・支払い方法・カード照合'],
       ['budget', '目標', 'target', '大分類・中分類ごとの月の目標金額'],
+      ['ai', 'AI用のデータ', 'question', '集計した数字をAIに渡して質問する'],
     ]),
     group('設定', [['data', 'データ', 'database', '取り込み・Drive・バックアップ']]),
     h(
@@ -2105,4 +2165,4 @@ function driveCard(ctx) {
 }
 
 /** @type {Record<string, (ctx: Ctx) => Node>} */
-export const views = { '': lookback, spend: analysis, tx: transactions, accounts, calendar, paypay, budget, fixed, review, data, assets, more, uncat, oneoff, excluded };
+export const views = { '': lookback, spend: analysis, tx: transactions, accounts, calendar, paypay, budget, fixed, review, data, assets, more, uncat, oneoff, excluded, ai: aiPage };

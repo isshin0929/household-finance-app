@@ -71,7 +71,7 @@ const span = (year, from, to) => ({ from: `${year}-${pad(from)}-01`, to: lastDay
 const within = (t, r) => t.date >= r.from && t.date <= r.to;
 
 /** PayPay の内訳がなく、カードの引き落とし額だけで数えている月。 @param {Tx[]} txs @returns {Set<string>} */
-function lumpMonths(txs) {
+export function lumpMonths(txs) {
   return new Set(txs.filter((t) => t.kind === 'expense' && t.bookedFrom).map((t) => monthOf(t.date)));
 }
 

@@ -801,3 +801,8 @@ button.notice { width: 100%; text-align: left; }
 .menu-group h2 { margin: 8px 16px 6px; font-size: 0.8125rem; font-weight: 600; color: var(--text-secondary); }
 .menu-count { color: var(--text-secondary); font-size: 0.9375rem; font-variant-numeric: tabular-nums; }
 .card > .lead + .summary { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+
+/* AI用のデータ */
+.ai-text { max-height: 50vh; margin: 8px 0 0; padding: 12px; overflow: auto; border-radius: 10px; background: var(--surface-2); font: 0.75rem/1.5 ui-monospace, "Roboto Mono", Menlo, monospace; white-space: pre; }
+.ask-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.ask-list button { width: 100%; padding: 12px 14px; text-align: left; font-weight: 400; }

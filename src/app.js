@@ -286,11 +286,11 @@ const TABS = /** @type {const} */ ([
   ['more', 'メニュー', 'menu'],
 ]);
 /** メニューから開く画面（タブはメニューを光らせる） */
-const MENU_PAGES = ['paypay', 'calendar', 'budget', 'review', 'data', 'uncat', 'oneoff', 'excluded'];
+const MENU_PAGES = ['paypay', 'calendar', 'budget', 'review', 'data', 'uncat', 'oneoff', 'excluded', 'ai'];
 /** 画面の見出し */
 const TITLES = /** @type {Record<string, string>} */ ({
   '': 'ふりかえり', spend: '支出', tx: '入出金', accounts: '資産', assets: '資産', more: 'メニュー',
-  paypay: 'PayPay', calendar: 'カレンダー', budget: '目標', fixed: '支出', review: '要確認', data: 'データ', uncat: '未分類の整理', oneoff: '一度きりの入出金', excluded: '集計から外した明細',
+  paypay: 'PayPay', calendar: 'カレンダー', budget: '目標', fixed: '支出', review: '要確認', data: 'データ', uncat: '未分類の整理', oneoff: '一度きりの入出金', excluded: '集計から外した明細', ai: 'AI用のデータ',
 });
 
 function rebuild() {
