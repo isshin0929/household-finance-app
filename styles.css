@@ -820,6 +820,7 @@ button.notice { width: 100%; text-align: left; }
 .store-no.top { font-size: 1.375rem; font-weight: 700; color: var(--accent); }
 .store-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .store-value { text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.store-value small { font-size: 0.8125rem; font-weight: 400; color: var(--text-secondary); }
 .store-row .cat-bar { grid-column: 2 / 4; }
 .store-sum { margin-top: 0; padding-top: 4px; border-top: 0; }
 .merge-pick input { width: 100%; }

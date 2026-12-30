@@ -1667,7 +1667,7 @@ function stores(ctx) {
                     { class: 'store-row', onclick: () => storeSheet(ctx, index, x, P) },
                     h('span', { class: `store-no ${i < 3 ? 'top' : ''}` }, String(i + 1)),
                     h('span', { class: 'store-name' }, x.name),
-                    h('span', { class: 'store-value' }, V.by === 'total' ? formatYen(x.total) : `${x.count}回`),
+                    h('span', { class: 'store-value' }, V.by === 'total' ? [formatYen(x.total), h('small', null, `（${x.count}回）`)] : `${x.count}回`),
                     h('span', { class: 'cat-bar' }, h('i', { style: { width: `${(x[V.by] / max) * 100}%` } })),
                   ),
                 ),
