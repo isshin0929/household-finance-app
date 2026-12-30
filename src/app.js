@@ -277,7 +277,7 @@ function signOutDrive() {
   render();
 }
 
-/** 下部タブ。ふりかえりが最初の画面。固定費は収支、口座は資産の中で切り替える。 */
+/** 下部タブ。ふりかえりが最初の画面。固定費は収支、口座は資産、カレンダーと PayPay は入出金の中で切り替える。 */
 const TABS = /** @type {const} */ ([
   ['', 'ふりかえり', 'history'],
   ['spend', '収支', 'pie'],
@@ -286,11 +286,11 @@ const TABS = /** @type {const} */ ([
   ['more', 'メニュー', 'menu'],
 ]);
 /** メニューから開く画面（タブはメニューを光らせる） */
-const MENU_PAGES = ['paypay', 'calendar', 'budget', 'review', 'data', 'uncat', 'oneoff', 'excluded', 'ai'];
+const MENU_PAGES = ['budget', 'review', 'data', 'uncat', 'oneoff', 'excluded', 'ai'];
 /** 画面の見出し */
 const TITLES = /** @type {Record<string, string>} */ ({
   '': 'ふりかえり', spend: '収支', tx: '入出金', accounts: '資産', assets: '資産', more: 'メニュー',
-  paypay: 'PayPay', calendar: 'カレンダー', budget: '目標', fixed: '収支', review: '要確認', data: 'データ', uncat: '未分類の整理', oneoff: '一度きりの入出金', excluded: '集計から外した明細', ai: 'AI用のデータ',
+  paypay: '入出金', calendar: '入出金', budget: '目標', fixed: '収支', review: '要確認', data: 'データ', uncat: '未分類の整理', oneoff: '一度きりの入出金', excluded: '集計から外した明細', ai: 'AI用のデータ',
 });
 
 function rebuild() {
@@ -465,7 +465,7 @@ function render() {
   const { path } = route();
   const nav = /** @type {HTMLElement} */ (document.getElementById('nav'));
   const n = openReviews().length;
-  const tab = path === 'fixed' ? 'spend' : path === 'accounts' ? 'assets' : MENU_PAGES.includes(path) ? 'more' : path;
+  const tab = path === 'fixed' ? 'spend' : path === 'accounts' ? 'assets' : path === 'calendar' || path === 'paypay' ? 'tx' : MENU_PAGES.includes(path) ? 'more' : path;
   replace(
     nav,
     TABS.map(([p, label, ic]) =>

@@ -204,6 +204,18 @@ main { max-width: 720px; margin: 0 auto; padding: 8px 16px 24px; outline: none; 
 .period-nav .icon-btn:disabled { opacity: 0.25; }
 .period-nav .icon { width: 18px; height: 18px; }
 .period-label { min-width: 6.2em; text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
+button.period-label { display: inline-flex; align-items: center; justify-content: center; gap: 2px; min-height: 40px; padding: 0 4px; border: 0; background: none; color: inherit; white-space: nowrap; }
+button.period-label .icon { width: 14px; height: 14px; transform: rotate(90deg); color: var(--text-secondary); }
+.pick-year h3 { margin: 12px 0 6px; font-size: 0.9375rem; }
+.pick-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.pick-grid.years { grid-template-columns: repeat(3, 1fr); margin: 8px 0; }
+.pick-grid button { min-height: 44px; padding: 0; background: var(--surface-2); font-weight: 600; }
+.pick-grid button.on { background: var(--accent-fill); color: var(--accent-ink); }
+.pick-grid button:disabled { opacity: 0.3; }
+.season-table { width: 100%; margin: 0 0 14px; font-size: 0.875rem; }
+.season-table th:not(:first-child) { text-align: right; }
+.season-table td:first-child { overflow-wrap: anywhere; }
+.season-table .num { white-space: nowrap; }
 
 /* ===== 集計基準 ===== */
 .basis { display: grid; gap: 2px; }
@@ -708,8 +720,6 @@ button.notice { width: 100%; text-align: left; }
 .lookback .row-link { color: var(--text-primary); }
 .row-value { display: inline-flex; align-items: center; gap: 2px; color: var(--text-secondary); white-space: nowrap; }
 .row-value .icon { width: 16px; height: 16px; }
-.year-pick { justify-self: start; }
-.year-pick select { min-height: 44px; background: var(--surface-1); font-weight: 600; padding: 0 12px; }
 .cost-list, .year-list { list-style: none; margin: 6px 0 0; padding: 0; }
 .cost-list li + li, .year-list li + li { border-top: 1px solid var(--border); }
 .cost-row { display: grid; grid-template-columns: 5em minmax(0, 1fr) 4.4em 4em; gap: 8px; align-items: center; width: 100%; min-height: 52px; padding: 6px 0; border: 0; border-radius: 0; background: none; text-align: left; font-weight: 400; }

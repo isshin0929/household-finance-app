@@ -6,7 +6,7 @@
  * - 途中から記録が始まった口座がある年の収支
  */
 import { expenseOf, incomeOf, isCashflow, oneOffTotals } from './analytics.js';
-import { addMonths, monthOf } from './util.js';
+import { addMonths, chainName, monthOf } from './util.js';
 
 /** @typedef {import('./ledger.js').Tx} Tx */
 /** @typedef {import('./ledger.js').Ledger} Ledger */
@@ -151,6 +151,52 @@ export function seasonCosts(L, txs, year, key) {
     }),
   );
   return { cost: c, years, values, hidden };
+}
+
+/**
+ * 季節の棒の内訳。棒を出している年だけを古い順に並べ、店は新しい年の多い順に8件まで。
+ * @param {Ledger} L @param {Tx[]} txs @param {ReturnType<typeof seasonCosts>} Z @param {number} i  季節の番号
+ */
+export function seasonDetail(L, txs, Z, i) {
+  const [, a, b] = SEASONS[i];
+  const last = lastDay(lastFullMonth(L));
+  const cols = Z.years.flatMap((year, j) => {
+    const v = Z.values[j][i];
+    if (!v) return [];
+    const r = span(year, a, b);
+    const to = r.to > last ? last : r.to;
+    return [{ year, total: v.value, from: r.from, to, list: txs.filter((t) => isCashflow(t) && Z.cost.match(t) && t.date >= r.from && t.date <= to && expenseOf(t) !== 0) }];
+  });
+  const newest = cols[cols.length - 1];
+  /** @param {(t: Tx) => string} key */
+  const group = (key) => {
+    /** @type {Map<string, number[]>} */
+    const m = new Map();
+    cols.forEach((c, j) => c.list.forEach((t) => {
+      const k = key(t);
+      const v = m.get(k) ?? cols.map(() => 0);
+      v[j] += expenseOf(t);
+      m.set(k, v);
+    }));
+    const n = cols.length - 1;
+    return [...m].map(([name, values]) => ({ name, values })).sort((x, y) => y.values[n] - x.values[n]);
+  };
+  const months = [];
+  for (let k = a; k <= b; k++) {
+    months.push({ name: `${k}月`, values: cols.map((c) => (`${c.year}-${pad(k)}-01` > c.to ? null : c.list.reduce((x, t) => (Number(t.date.slice(5, 7)) === k ? x + expenseOf(t) : x), 0))) });
+  }
+  const subs = group((t) => t.subcategory || '未分類');
+  const one = new Set(cols.flatMap((c) => c.list.map((t) => t.category)));
+  return {
+    years: cols.map((c) => c.year),
+    totals: cols.map((c) => c.total),
+    months,
+    subs,
+    stores: group((t) => chainName(t.merchant || t.description)).filter((x) => x.values[cols.length - 1] > 0).slice(0, 8),
+    range: { from: newest?.from ?? '', to: newest?.to ?? '' },
+    category: one.size === 1 ? [...one][0] : '',
+    subcategory: subs.length === 1 ? subs[0].name : '',
+  };
 }
 
 /** 季節の見出し（途中の季節は比べない）。 @param {ReturnType<typeof seasonCosts>} s */

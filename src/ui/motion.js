@@ -81,7 +81,7 @@ export function followSwipe(el, o) {
   };
   el.addEventListener('touchstart', (e) => {
     const target = /** @type {Element} */ (e.target);
-    st = e.touches.length === 1 && !target.closest('.table-scroll, input, select, textarea, .sheet, .period') ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), lock: '', target } : null;
+    st = e.touches.length === 1 && !target.closest('.table-scroll, .pills, .no-swipe, input, select, textarea, .sheet, .period') ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), lock: '', target } : null;
     mx = 0;
   }, { passive: true });
   el.addEventListener('touchmove', (e) => {

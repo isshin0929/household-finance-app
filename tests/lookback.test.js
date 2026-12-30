@@ -95,3 +95,19 @@ test('支出の比較：前の月・途中の年・途中の月・内訳のな�
   assert.equal(i.now, 200000);
   assert.equal(i.late[0].account, 'あとから銀行');
 });
+
+test('ふりかえり：季節の棒の内訳は、棒の合計と一致し、途中の月は出さない', () => {
+  const L = sample();
+  const Z = B.seasonCosts(L, L.transactions, '2030', 'power');
+  const d = B.seasonDetail(L, L.transactions, Z, 3);
+  assert.deepEqual(d.years, ['2028', '2029', '2030']);
+  assert.deepEqual(d.totals, [30000, 30000, 24000]);
+  assert.deepEqual(d.months.map((x) => x.values), [[10000, 10000, 12000], [10000, 10000, 12000], [10000, 10000, null]]);
+  assert.deepEqual([d.category, d.subcategory, d.range], ['水道・光熱費', '電気代', { from: '2030-10-01', to: '2030-11-30' }]);
+  // 内訳のない年は出さず、中分類ごとの合計も棒と合う
+  const F = B.seasonCosts(L, L.transactions, '2030', 'food');
+  const f = B.seasonDetail(L, L.transactions, F, 0);
+  assert.deepEqual([f.years, f.totals], [['2030'], [72000]]);
+  assert.deepEqual(f.subs.map((x) => [x.name, x.values[0]]), [['食料品', 60000], ['外食', 12000]]);
+  assert.equal(f.subcategory, '');
+});
