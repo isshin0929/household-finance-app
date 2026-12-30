@@ -95,7 +95,7 @@ function subTabs(label, opts) {
   return h('div', { class: 'seg wide', role: 'group', 'aria-label': label }, opts.map(([text, on, fn]) => h('button', { class: on ? 'on' : null, 'aria-pressed': String(on), onclick: fn }, text)));
 }
 /** @param {Ctx} ctx @param {'spend'|'fixed'} cur */
-const spendTabs = (ctx, cur) => subTabs('支出の表示', [['内訳', cur === 'spend', () => ctx.go('spend')], ['固定費', cur === 'fixed', () => ctx.go('fixed')]]);
+const spendTabs = (ctx, cur) => subTabs('収支の表示', [['内訳', cur === 'spend', () => ctx.go('spend')], ['固定費', cur === 'fixed', () => ctx.go('fixed')]]);
 /** @param {Ctx} ctx @param {'trend'|'holdings'|'accounts'} cur */
 const assetTabs = (ctx, cur) => subTabs('資産の表示', [['推移', cur === 'trend', () => ctx.go('assets')], ['口座', cur === 'accounts', () => ctx.go('accounts')], ['銘柄', cur === 'holdings', () => ctx.go('assets', { view: 'holdings' })]]);
 
@@ -1144,8 +1144,6 @@ function analysis(ctx) {
   const txs = cash ? cashBasis(ctx.state.ledger.transactions) : ctx.state.ledger.transactions;
   const sums = summarizeBy(txs, P.scale);
   const cur = sums.get(P.key);
-  const prevKey = P.scale === 'all' ? '' : shiftPeriod(P.scale, P.key, -1);
-  const prev = prevKey ? sums.get(prevKey) : undefined;
   // 推移グラフ：月は直近13か月、年・全期間は年ごと
   const trendScale = P.scale === 'month' ? 'month' : 'year';
   const trendSums = trendScale === P.scale ? sums : summarizeBy(txs, trendScale);
@@ -1156,9 +1154,7 @@ function analysis(ctx) {
   const cats = categoryBreakdown(txs, P, mode);
   const total = cats.reduce((s, c) => s + c.value, 0);
   // 去年の同じ月（年なら前の年）との比較
-  const cmpOf = (/** @type {'expense'|'income'} */ m) => (P.scale === 'month' || P.scale === 'year' ? LB.comparePeriod(ctx.state.ledger, txs, P.scale, P.key, m) : null);
-  const cmpTop = cmpOf('expense');
-  const cmp = mode === 'expense' ? cmpTop : cmpOf('income');
+  const cmp = P.scale === 'month' || P.scale === 'year' ? LB.comparePeriod(ctx.state.ledger, txs, P.scale, P.key, mode) : null;
   const canCompare = !!cmp && !cmp.reason;
   /** 増減額。支出が増えた・収入が減ったときは注意の色。 @param {string} key */
   const diffOf = (key) => {
@@ -1233,7 +1229,7 @@ function analysis(ctx) {
   const oo = oneOffTotals(txs, P);
   const ooNet = (cur?.net ?? 0) - oo.net;
   const oneOffLine = oo.count
-    ? h('a', { class: 'fixed-line oneoff-line', href: `#/oneoff${P.scale === 'all' ? '' : `?y=${P.key.slice(0, 4)}`}` }, h('span', null, `一度きり ${oo.count}件を除く収支`), h('span', { class: `money ${ooNet < 0 ? 'neg' : 'pos'}` }, formatSignedYen(ooNet)))
+    ? h('a', { class: 'fixed-line oneoff-line', href: `#/oneoff${P.scale === 'all' ? '' : `?y=${P.key.slice(0, 4)}`}` }, h('span', null, '一度きりを除く収支'), h('span', { class: `money ${ooNet < 0 ? 'neg' : 'pos'}` }, formatSignedYen(ooNet)))
     : null;
   // うち固定費（全期間では出さない）
   let fixedLine = null;
@@ -1241,27 +1237,15 @@ function analysis(ctx) {
     const plan = fixedCostPlan(ctx.state.ledger.transactions, ctx.state.user.fixedOverrides ?? {});
     const fm = fixedMonthly(txs.filter((t) => t.date >= P.from && t.date <= P.to), plan.items);
     const f = [...fm.values()].reduce((a, m) => a + m.total, 0);
-    const e = cur?.expense ?? 0;
-    fixedLine = h('a', { class: 'fixed-line', href: '#/fixed' }, h('span', null, 'うち固定費'), h('span', { class: 'money' }, `${formatYen(f)}（${((f / e) * 100).toFixed(0)}%）`), h('span', null, '変動費'), h('span', { class: 'money' }, formatYen(e - f)));
+    fixedLine = h('a', { class: 'fixed-line oneoff-line', href: '#/fixed' }, h('span', null, 'うち固定費'), h('span', { class: 'money' }, formatYen(f)));
   }
   const sumIncome = h('span', { class: 'money' });
-  const sumExpense = h('span', null);
-  const sumNet = h('span', { class: `money ${(cur?.net ?? 0) < 0 ? 'neg' : 'pos'}` });
+  const sumExpense = h('span', { class: 'money' });
+  const sumNet = h('span', { class: `money ${(cur?.net ?? 0) < 0 ? 'neg' : ''}` });
   countUp(sumIncome, 'income', cur?.income ?? 0, formatYen);
   countUp(sumExpense, 'expense', cur?.expense ?? 0, formatYen);
   countUp(sumNet, 'net', cur?.net ?? 0, formatSignedYen);
-  const spent = P.scale === 'month' ? `${Number(P.key.slice(5))}月の支出` : P.scale === 'year' ? `${P.key}年の支出` : '全期間の支出';
-  /** 支出の比較の文 */
-  const versus = () => {
-    if (!cmpTop) return null;
-    if (cmpTop.reason === 'partial') return h('p', { class: 'hint' }, `${P.label}は明細がまだそろっていないため、去年と比べていません。`, cmpTop.last ? h('a', { href: `#/spend?scale=month&p=${cmpTop.last}` }, `${Number(cmpTop.last.slice(5))}月を見る`) : null);
-    if (cmpTop.reason) return h('p', { class: 'hint' }, '去年の記録がないため、比べていません。');
-    const d = cmpTop.now - cmpTop.prev;
-    return [
-      h('p', { class: 'lead' }, `${cmpTop.late.length ? '前からある口座だけで比べると、' : ''}${cmpTop.than}`, Math.abs(d) < 1000 ? 'とほぼ同じです。' : ['より', h('strong', { class: d > 0 ? 'up' : 'down' }, formatYen(Math.abs(d))), d > 0 ? '多いです。' : '少ないです。']),
-      cmpTop.late.length ? h('p', { class: 'hint' }, `${cmpTop.late.map((a) => a.account).join('、')}は去年の記録がないため、比較から除いています。`) : null,
-    ];
-  };
+  const title = P.scale === 'month' ? `${Number(P.key.slice(5))}月の収支` : P.scale === 'year' ? `${P.key}年の収支` : '全期間の収支';
   const animateDonut = !enteringBySwipe();
   const listEl = h('ul', { class: 'cat-list' });
   const allBtn = h('button', { class: 'text-btn', onclick: () => { const open = !rows.every((c) => !c.subs.length || openCats.has(c.name)); for (const c of rows) open ? openCats.add(c.name) : openCats.delete(c.name); drawRows(); } });
@@ -1307,14 +1291,11 @@ function analysis(ctx) {
     h(
       'section',
       { class: 'card' },
-      h('p', { class: 'kicker' }, spent),
-      h('p', { class: 'big-number' }, sumExpense),
-      versus(),
-      h('div', { class: 'pair' }, h('div', null, h('small', null, '収入'), sumIncome), h('div', null, h('small', null, '収支'), sumNet)),
+      h('p', { class: 'kicker' }, title),
+      h('p', { class: 'big-number' }, sumNet),
+      h('div', { class: 'pair' }, h('div', null, h('small', null, '収入'), sumIncome), h('div', null, h('small', null, '支出'), sumExpense)),
       oneOffLine,
       fixedLine,
-      h('p', { class: 'hint' }, cash ? '引き落とし日で集計（マネフォ基準）' : '使った日で集計（PayPay は店ごと）', ' ・ ', h('a', { href: '#/more' }, '変更')),
-      prev && P.scale === 'month' ? h('p', { class: 'hint' }, `前月の支出は ${formatYen(prev.expense)}`) : null,
     ),
     h(
       'section',
@@ -1339,7 +1320,7 @@ function analysis(ctx) {
               mode === 'expense' ? h('a', { class: 'goal-link', href: '#/budget' }, '目標設定') : null,
               allBtn,
             ),
-            canCompare ? h('p', { class: 'hint' }, `▲▼は${cmp.than}との差です。${cmp.blind.length ? `「—」は、PayPayの内訳がない月があるため比べていません。` : ''}`) : null,
+            canCompare ? h('p', { class: 'hint' }, `▲▼ ${cmp.than}との差${cmp.blind.length ? '　— は比較できない費目' : ''}`) : null,
             listEl,
           ]
         : h('p', { class: 'hint' }, `${P.label}の${mode === 'expense' ? '支出' : '収入'}はありません。`),
@@ -1696,7 +1677,7 @@ function budget(ctx) {
       : null,
     card(
       '月の目標金額',
-      h('p', { class: 'hint' }, `大分類・中分類のどちらにも設定できます。支出の一覧で、目標を超えたカテゴリは赤く表示されます（年表示では12か月分で比較）。集計は${cash ? '引き落とし日（マネフォ基準）' : '使った日'}です。`),
+      h('p', { class: 'hint' }, `大分類・中分類のどちらにも設定できます。収支の一覧で、目標を超えたカテゴリは赤く表示されます（年表示では12か月分で比較）。集計は${cash ? '引き落とし日（マネフォ基準）' : '使った日'}です。`),
       h(
         'form',
         {
@@ -1741,7 +1722,6 @@ function fixed(ctx) {
   const avg = done.length ? Math.round(done.reduce((a, k) => a + (monthlyFixed.get(k)?.total ?? 0), 0) / done.length) : 0;
   const avgExp = done.length ? done.reduce((a, k) => a + (months.get(k)?.expense ?? 0), 0) / done.length : 0;
   const ratio = avgExp ? avg / avgExp : 0;
-  const prevYear = monthlyFixed.get(addMonths(lastMonth, -12))?.total;
   const setOv = (/** @type {string} */ key, /** @type {'include'|'exclude'|null} */ v) => {
     const fo = { ...overrides };
     if (v) fo[key] = v;
@@ -1803,8 +1783,6 @@ function fixed(ctx) {
       h('p', { class: 'big-number' }, formatYen(total)),
       h('p', { class: 'lead' }, `支出の${Math.round(ratio * 100)}%、年あたり${formatYen(total * 12)}です。`),
       h('dl', { class: 'summary' }, h('dt', null, `${monthLabel(lastMonth)}の実額${inProgress ? '（途中）' : ''}`), h('dd', null, formatYen(cur)), h('dt', null, '直近12か月の月平均'), h('dd', null, formatYen(avg))),
-      inProgress && total > cur ? h('p', { class: 'hint' }, `今月はこのあと約${formatYen(total - cur)}の固定費が出ていく見込みです。`) : null,
-      prevYear != null ? h('p', { class: 'hint' }, `前年同月（${monthLabel(addMonths(lastMonth, -12))}）の実額 ${formatYen(prevYear)}`) : null,
       h('details', { class: 'table-toggle' }, h('summary', null, '固定費の見つけ方と直し方'), h('p', { class: 'hint' }, `${items.length}件。直近12か月で、毎月ほぼ同額の支出と、毎月・隔月の同じ日ごろに出ていく支出を自動で見つけています（${FIXED_MIN_AMOUNT}円未満は除く）。合わないものは「固定費から外す」、足りないものは明細を開いて「固定費に含める」で直せます。`)),
     ),
     h(
