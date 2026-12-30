@@ -1187,8 +1187,9 @@ function analysis(ctx) {
     return h(
       'span',
       { class: `goal ${rate > 1 ? 'over' : rate >= 0.8 ? 'near' : ''}${flash ? ' flash' : ''}` },
-      h('span', { class: 'goal-bar' }, h('span', { class: 'goal-fill', style: { width: `${Math.min(100, rate * 100)}%` } })),
-      h('span', { class: 'goal-text' }, rate > 1 ? `目標 ${formatYen(goal)}・${formatYen(value - goal)} 超過` : `目標 ${formatYen(goal)}・残り ${formatYen(goal - value)}`),
+      // 超えたときは棒全体を使った額とし、目標までと超えた分を色で分ける
+      h('span', { class: 'goal-bar' }, h('span', { class: 'goal-fill', style: { width: `${rate > 1 ? 100 / rate : rate * 100}%` } }), rate > 1 ? h('span', { class: 'goal-excess' }) : null),
+      h('span', { class: 'goal-text' }, h('span', null, `目標 ${formatYen(goal)}`), h('strong', null, rate > 1 ? `${formatYen(value - goal)} 超過` : `残り ${formatYen(goal - value)}`)),
     );
   };
   /** @type {Record<string, string>} */
@@ -1278,7 +1279,8 @@ function analysis(ctx) {
           { class: `cat-row main ${g && c.value > g ? 'over' : ''}`, 'data-cat': c.name, 'aria-expanded': String(open), disabled: !c.subs.length, onclick: () => { open ? openCats.delete(c.name) : openCats.add(c.name); drawRows(); /** @type {HTMLElement|null} */ (listEl.querySelector(`[data-cat="${CSS.escape(c.name)}"]`))?.focus({ preventScroll: true }); } },
           h('span', { class: 'cat-name' }, c.name, h('small', null, c.value && total ? `${Math.round((c.value / total) * 100)}%` : '')),
           h('span', { class: 'money' }, formatYen(c.value)),
-          h('span', { class: 'cat-bar' }, h('i', { style: { width: `${(c.value / topValue) * 100}%`, background: categoryColor(c.name) } })),
+          // 目標があるときは、棒を目標に対する進み具合の1本にする
+          g ? null : h('span', { class: 'cat-bar' }, h('i', { style: { width: `${(c.value / topValue) * 100}%`, background: categoryColor(c.name) } })),
           diffOf(c.name),
           icon('chevron'),
           goalLine(c.name, c.value, g),
