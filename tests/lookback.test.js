@@ -169,3 +169,21 @@ test('固定費の変化：始まった・値上がり・止まったを、途�
   ]);
   assert.equal(B.fixedChanges(L, { [r[0].key]: 'exclude' }).length, 2);
 });
+
+test('支出の比較：2か月に1回の支払いは前回と比べ、払わない月は増減に数えない', () => {
+  const rows = [];
+  for (let m = 1; m <= 12; m++) {
+    rows.push(tx(`2030-${p2(m)}-18`, 10000 + m * 100, '水道・光熱費', '電気代'), tx(`2030-${p2(m)}-31`.replace(/-(02|04|06|09|11)-31$/, '-$1-28'), 1, 'その他', '雑費'));
+    if (m % 2) rows.push(tx(`2030-${p2(m)}-26`, 5000 + m * 300, '水道・光熱費', '水道代'));
+  }
+  const L = buildLedger([file('mf.json', JSON.stringify({ currency: 'JPY', transactions: rows }), 0)], emptyUserState());
+  const K = '水道・光熱費::水道代';
+  const get = (key) => B.comparePeriod(L, L.transactions, 'month', key, 'expense');
+  const paid = get('2030-11'); // 9月 7,700円 → 11月 8,300円
+  assert.deepEqual([paid.diffs.get(K), paid.diffs.get('水道・光熱費'), paid.cycles.get(K)], [600, 700, { paid: true, month: '2030-09' }]);
+  const skip = get('2030-10');
+  assert.deepEqual([skip.diffs.get(K), skip.diffs.get('水道・光熱費'), skip.cycles.get(K)], [0, 100, { paid: false, month: '2030-09' }]);
+  assert.equal(get('2030-11').diffs.get('水道・光熱費::電気代'), 100);
+  // 年どうしの比較には影響しない
+  assert.equal(B.comparePeriod(L, L.transactions, 'year', '2030', 'expense').cycles.size, 0);
+});

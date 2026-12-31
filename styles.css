@@ -849,3 +849,4 @@ button.row-link { width: 100%; padding: 4px 0 0; border: 0; border-top: 1px soli
 .store-name { display: flex; align-items: center; gap: 6px; }
 .store-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .store-tag { flex: none; padding: 1px 6px; border-radius: 6px; background: var(--surface-2); color: var(--text-secondary); font-weight: 400; }
+.sub-list .cat-name small { margin-left: 6px; font-size: 0.8125rem; color: var(--text-secondary); }

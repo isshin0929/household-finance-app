@@ -5,7 +5,7 @@
  * - PayPay の内訳がない月（カードの引き落とし額しか分からない月）を含む費目
  * - 途中から記録が始まった口座がある年の収支
  */
-import { expenseOf, FIXED_MIN_AMOUNT, fixedCostKey, fixedKeyOf, incomeOf, isCashflow, oneOffTotals } from './analytics.js';
+import { detectRecurring, expenseOf, FIXED_MIN_AMOUNT, fixedCostKey, fixedKeyOf, incomeOf, isCashflow, oneOffTotals } from './analytics.js';
 import { addMonths, chainName, monthOf } from './util.js';
 
 /** @typedef {import('./ledger.js').Tx} Tx */
@@ -276,7 +276,27 @@ export function yearSummary(L, txs, year) {
 }
 
 /**
+ * 2か月に1回の支払い → その月に払ったかと、前回払った月（3か月より前なら続いていないとみなして外す）。
+ * @param {Tx[]} txs @param {{from: string, to: string}} cur @param {{from: string, to: string}} old
+ * @returns {Map<string, {paid: boolean, month: string}>}
+ */
+function bimonthly(txs, cur, old) {
+  // その月までの1年で見分け、記録が始まったばかりの月は全体から見分ける
+  const keys = new Set([...detectRecurring(txs.filter((t) => t.date <= cur.to)), ...detectRecurring(txs)].filter((x) => x.cadence === 2).map((x) => x.key));
+  /** @type {Map<string, {paid: boolean, month: string}>} */
+  const out = new Map();
+  for (const key of keys) {
+    const months = [...new Set(txs.filter((t) => t.kind === 'expense' && t.date <= cur.to && fixedKeyOf(t) === key).map((t) => monthOf(t.date)))].sort();
+    const paid = months[months.length - 1] === cur.from.slice(0, 7);
+    const month = months[months.length - (paid ? 2 : 1)];
+    if (month && month >= addMonths(old.from.slice(0, 7), -2)) out.set(key, { paid, month });
+  }
+  return out;
+}
+
+/**
  * 支出（収入）を、月なら前の月、年なら前の年と比べる。途中の年は、明細がそろっている月までどうしで比べる。
+ * 水道のように2か月に1回の支払いは、月では前回の支払いと比べ、支払いのない月は増減に数えない。
  * 途中の月・記録のない期間とは比べない。比べる相手の時点で記録がなかった口座は両方から除く。
  * @param {Ledger} L @param {Tx[]} txs @param {'month'|'year'} scale @param {string} key  YYYY-MM / YYYY
  * @param {'expense'|'income'} mode
@@ -288,7 +308,7 @@ export function comparePeriod(L, txs, scale, key, mode) {
   const months = scale === 'year' ? monthsIn(L, year) : 0;
   const cur = scale === 'year' ? span(year, 1, months) : { from: `${key}-01`, to: lastDay(key) };
   const old = scale === 'year' ? span(prevYear, 1, months) : { from: `${addMonths(key, -1)}-01`, to: lastDay(addMonths(key, -1)) };
-  const none = (/** @type {'partial'|'none'} */ reason) => ({ reason, last, than: '', now: 0, prev: 0, late: /** @type {{account: string, since: string}[]} */ ([]), diffs: /** @type {Map<string, number|null>} */ (new Map()), blind: /** @type {string[]} */ ([]) });
+  const none = (/** @type {'partial'|'none'} */ reason) => ({ reason, last, than: '', now: 0, prev: 0, late: /** @type {{account: string, since: string}[]} */ ([]), diffs: /** @type {Map<string, number|null>} */ (new Map()), blind: /** @type {string[]} */ ([]), cycles: /** @type {Map<string, {paid: boolean, month: string}>} */ (new Map()) });
   if (!last || cur.from > lastDay(last)) return none('partial');
   if (old.from < monthOf(L.coverage.mf?.from ?? txs[txs.length - 1].date) + '-01') return none('none');
   const late = lateAccounts(txs, old.from.slice(0, 4)).filter((a) => a.since > old.from.slice(0, 7) && a.since <= cur.to.slice(0, 7));
@@ -298,9 +318,16 @@ export function comparePeriod(L, txs, scale, key, mode) {
   const m = new Map();
   let now = 0;
   let prev = 0;
+  const bi = scale === 'month' && mode === 'expense' ? bimonthly(txs, cur, old) : new Map();
+  /** 隔月の支払いを含む中分類 → 今月払ったかと、前回の月 @type {Map<string, {paid: boolean, month: string}>} */
+  const cycles = new Map();
   for (const t of txs) {
     const i = within(t, cur) ? 0 : 1;
-    if ((i === 1 && !within(t, old)) || !isCashflow(t) || (t.source === 'mf' && names.has(t.account))) continue;
+    const c = bi.get(fixedKeyOf(t));
+    // 隔月の支払いは、払った月なら前回の支払い（記録がなければ比べない）、払わない月なら相手なし
+    const other = c ? c.paid && monthOf(t.date) === c.month : within(t, old);
+    if (c && (i === 0 || other || within(t, old))) cycles.set(`${t.category}::${t.subcategory || '未分類'}`, c);
+    if ((i === 1 && !other) || !isCashflow(t) || (t.source === 'mf' && names.has(t.account))) continue;
     const v = value(t);
     if (!v) continue;
     if (i) prev += v;
@@ -334,11 +361,12 @@ export function comparePeriod(L, txs, scale, key, mode) {
     }
     for (const [k, [a, b]] of share) if (a > 0 && b / a >= PAYPAY_SHARE) hidden.add(k);
   }
+  for (const [k, c] of cycles) if (!c.paid) for (const x of [k, k.split('::')[0]]) if (!m.has(x)) m.set(x, [0, 0]);
   /** @type {Map<string, number|null>} */
   const diffs = new Map([...m].map(([k, [a, b]]) => [k, hidden.has(k) ? null : a - b]));
   const blind = [...m.keys()].filter((k) => !k.includes('::') && hidden.has(k));
   const than = scale === 'month' ? `${Number(old.from.slice(5, 7))}月` : months < 12 ? `去年の同じ時期（${months}月まで）` : '前の年';
-  return { reason: /** @type {''|'partial'|'none'} */ (''), last, than, now, prev, late, diffs, blind };
+  return { reason: /** @type {''|'partial'|'none'} */ (''), last, than, now, prev, late, diffs, blind, cycles };
 }
 
 /** もう払わない支出の候補に出す金額の下限 */

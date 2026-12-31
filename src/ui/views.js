@@ -1299,6 +1299,8 @@ function analysis(ctx) {
     return h('span', { class: `cat-diff ${d > 0 === (mode === 'expense') ? 'up' : 'down'}` }, `${d > 0 ? '▲' : '▼'} ${formatYen(Math.abs(d))}`);
   };
   const byChange = canCompare && catSort === 'change';
+  /** 2か月に1回の支払いで、この月は払っていない中分類（差の表示だけに出す） @param {{name: string, subs: {name: string}[]}} c */
+  const unpaid = (c) => (byChange ? [...cmp.cycles].filter(([k, x]) => !x.paid && k.startsWith(`${c.name}::`)).map(([k]) => k.slice(c.name.length + 2)).filter((n) => !c.subs.some((x) => x.name === n)) : []);
   // 差の表示では、前の期間だけあった分類（今は0円）も減った側に出す
   const gone = byChange ? [...cmp.diffs].filter(([k, d]) => !k.includes('::') && (d ?? 0) < 0 && !cats.some((c) => c.name === k)).map(([name]) => ({ name, value: 0, subs: /** @type {{name: string, value: number}[]} */ ([]) })) : [];
   const rows = byChange ? [...cats, ...gone].sort((a, b) => (cmp.diffs.get(b.name) ?? -Infinity) - (cmp.diffs.get(a.name) ?? -Infinity)) : cats;
@@ -1408,8 +1410,9 @@ function analysis(ctx) {
               c.subs.map((s) => {
                 const key = budgetKey(c.name, s.name);
                 const sg = target(key);
-                return h('li', null, h('a', { class: 'cat-row', 'data-cat': key, ...catLink(c.name, s.name) }, h('span', { class: 'cat-name' }, s.name), byChange ? diffOf(key) : [h('span', { class: 'money' }, formatYen(s.value)), ...amountBar(s.value, sg)]));
+                return h('li', null, h('a', { class: 'cat-row', 'data-cat': key, ...catLink(c.name, s.name) }, h('span', { class: 'cat-name' }, s.name, byChange && cmp.cycles.get(key)?.paid ? h('small', null, `前回${Number(cmp.cycles.get(key)?.month.slice(5))}月`) : null), byChange ? diffOf(key) : [h('span', { class: 'money' }, formatYen(s.value)), ...amountBar(s.value, sg)]));
               }),
+              unpaid(c).map((n) => h('li', null, h('div', { class: 'cat-row' }, h('span', { class: 'cat-name' }, n), h('span', { class: 'cat-diff' }, '支払いなし')))),
               h('li', null, h('a', { class: 'cat-all', ...catLink(c.name, undefined) }, `${c.name}の明細をすべて見る`)),
             )
           : null,
