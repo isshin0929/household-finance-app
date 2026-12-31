@@ -1307,15 +1307,17 @@ function analysis(ctx) {
   const factor = P.scale === 'month' ? 1 : P.scale === 'year' ? 12 : 0;
   const budgets = ctx.state.budgets;
   const target = (/** @type {string} */ key) => (mode === 'expense' && factor && budgets[key] > 0 ? budgets[key] * factor : 0);
-  /** 棒（長さ＝金額。目標を超えた分だけ赤）と、超えた額。 @param {number} value @param {number} goal */
-  const amountBar = (value, goal) => {
-    const over = goal && value > goal ? value - goal : 0;
+  /** 棒（長さ＝金額。目標を超えた分だけ赤）と、超えた額。 @param {number} value @param {number} goal @param {number} [inner]  中の費目で超えた額の合計（自分の目標がないとき） */
+  const amountBar = (value, goal, inner = 0) => {
+    const over = goal ? Math.max(0, value - goal) : Math.min(value, inner);
     return [
       h('span', { class: 'cat-bar' }, h('i', { style: { width: `${(Math.max(0, value - over) / topValue) * 100}%` } }), over ? h('i', { class: 'over', style: { width: `${(over / topValue) * 100}%` } }) : null),
       goal ? h('span', { class: 'visually-hidden' }, `目標 ${formatYen(goal)}`) : null,
-      over ? h('span', { class: 'cat-over' }, `${formatYen(over)} 超過`) : null,
+      over ? h('span', { class: 'cat-over' }, `${formatYen(over)} 超過`) : inner ? h('span', { class: 'cat-over' }, '内訳に超過あり') : null,
     ];
   };
+  /** 中の費目で目標を超えた額の合計。閉じていても超過がわかるようにする。 @param {(typeof cats)[number]} c */
+  const innerOver = (c) => c.subs.reduce((a, x) => { const g = target(budgetKey(c.name, x.name)); return a + (g ? Math.max(0, x.value - g) : 0); }, 0);
   /** @type {Record<string, string>} */
   const range = cash ? { from: P.from, to: P.to, source: 'mf' } : { from: P.from, to: P.to };
   const nav = (/** @type {Record<string, string>} */ q) => ctx.go('spend', { scale: P.scale, p: P.key, ...q });
@@ -1396,7 +1398,7 @@ function analysis(ctx) {
           // 並び順に合わせて、金額か増減のどちらかだけを大きく出す
           byChange ? diffOf(c.name) : null,
           h('span', { class: 'money' }, formatYen(c.value)),
-          byChange ? null : amountBar(c.value, g),
+          byChange ? null : amountBar(c.value, g, innerOver(c)),
           icon('chevron'),
         ),
         open
