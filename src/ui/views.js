@@ -2388,7 +2388,7 @@ function data(ctx) {
             'tbody',
             null,
             [...L.files]
-              .sort((a, b) => b.file.seq - a.file.seq)
+              .sort((a, b) => a.file.name.localeCompare(b.file.name, 'ja', { numeric: true }) || b.file.seq - a.file.seq)
               .map((f) =>
                 h(
                   'tr',
