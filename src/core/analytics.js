@@ -154,7 +154,9 @@ export function budgetUsage(txs, range, budgets, factor = 1) {
 
 /** 固定費判定用に取引先名を丸める（月表記・数字の揺れを除く）。 @param {string} s */
 export function fixedCostKey(s) {
-  return dictKey(chainName(s)).replace(/[0-9０-９]+/g, '#');
+  // カードの明細は、確定前だけ「◯◯国内利用 ABC」が前に付いたり、「12ガツセイキュウ」が後ろに付いたりする
+  const name = chainName(s).replace(/^\S*国内利用 (?:[A-Z]{2,4} )?/, '').replace(/\s*\d{1,2}ガツセイキュウ$/, '');
+  return dictKey(name).replace(/[0-9０-９]+/g, '#');
 }
 
 /**

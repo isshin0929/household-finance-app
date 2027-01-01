@@ -361,6 +361,9 @@ export function buildLedger(storedFiles, user) {
     });
   }
 
+  // 月末に明細がなくても取り込みは済んでいることがあるので、終わりの日は毎朝のファイルの日付でも決める
+  const fetchedTo = mfTxFiles.reduce((m, f) => (f.daily > m ? f.daily : m), mfTo);
+
   // ---- PayPay CSV ----
   const ppMerged = mergeMultiset(ppFiles, paypayKey, {
     describe: (r) => `${r.date} ${r.content} ${r.merchant}`,
@@ -559,7 +562,7 @@ export function buildLedger(storedFiles, user) {
     reviews,
     cardRecon: cardRecon.sort((a, b) => (a.debitDate < b.debitDate ? 1 : -1)),
     log,
-    coverage: { mf: mfFrom ? { from: mfFrom, to: mfTo } : null, paypayMonths },
+    coverage: { mf: mfFrom ? { from: mfFrom, to: fetchedTo } : null, paypayMonths },
     files: fileInfo,
   };
 }

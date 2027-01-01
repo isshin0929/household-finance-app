@@ -161,6 +161,7 @@ test('固定費の変化：始まった・値上がり・止まったを、途�
     ...pay('今月まだ', 1, 11, 4000), ...pay('ばらばら', 1, 12, (i) => 3000 + i * 700), ...pay('まとめ払い', 1, 12, (i) => (i < 11 ? 1000 : 9000)),
     ...pay('三回だけ', 7, 9, 1300),
     ...pay('分類がえ', 1, 9, 2600).map((x) => ({ ...x, category: '現金・カード', subcategory: 'カード引き落とし' })), ...pay('分類がえ', 10, 12, 2600),
+    ...pay('なまえ確定前', 1, 11, 2700), ...pay('テスト国内利用 ABC なまえ確定前', 12, 12, 2700), ...pay('せいきゅう', 1, 10, 1900), ...pay('せいきゅう 11ガツセイキュウ', 11, 11, 1900),
     ...pay('口座がえ', 1, 10, 2500), ...pay('口座がえ', 11, 12, 2500).map((x) => ({ ...x, account: { institution_name: 'べつの銀行', name: 'べつの銀行' } })), tx('2030-01-15', 500, '食費', '食料品', 'expense', 'べつの銀行'),
   ]);
   const r = B.fixedChanges(L);
@@ -186,4 +187,15 @@ test('支出の比較：2か月に1回の支払いは前回と比べ、払わな
   assert.equal(get('2030-11').diffs.get('水道・光熱費::電気代'), 100);
   // 年どうしの比較には影響しない
   assert.equal(B.comparePeriod(L, L.transactions, 'year', '2030', 'expense').cycles.size, 0);
+});
+
+test('明細のそろい方：月末に明細がなくても、月末日付の毎朝のファイルがあればその月はそろったとみなす', () => {
+  const rows = Array.from({ length: 12 }, (_, i) => tx(`2030-${p2(i + 1)}-10`, 1000, '食費', '食料品'));
+  const json = (list) => JSON.stringify({ currency: 'JPY', transactions: list });
+  const at = (day) => buildLedger([file('mf.json', json(rows.slice(0, 11)), 0), file(`mf-transactions-${day}.json`, json(rows.slice(10)), 1)], emptyUserState());
+  const before = at('2030-12-30');
+  assert.deepEqual([before.coverage.mf.to, B.lastFullMonth(before)], ['2030-12-30', '2030-11']);
+  const after = at('2030-12-31');
+  assert.deepEqual([after.coverage.mf.to, B.lastFullMonth(after)], ['2030-12-31', '2030-12']);
+  assert.equal(B.comparePeriod(after, after.transactions, 'month', '2030-12', 'expense').reason, '');
 });
