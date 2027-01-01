@@ -837,6 +837,8 @@ button.row-link { width: 100%; padding: 4px 0 0; border: 0; border-top: 1px soli
 .goods button.row-link { margin: 0; padding: 8px 0; border: 0; }
 .goods .row-text { min-width: 0; overflow-wrap: anywhere; }
 .goods .row-value { flex: none; }
+.goods-bar { position: sticky; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); display: grid; gap: 8px; margin-top: 8px; padding: 12px 0; background: var(--surface-1); border-top: 1px solid var(--border); }
+.goods-bar .row2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .pace .big-number small:first-child { margin: 0 6px 0 0; }
 .pace-bar { height: 12px; margin-top: 12px; border-radius: 6px; background: var(--surface-2); overflow: hidden; }
 .pace-bar i { display: block; height: 100%; border-radius: 6px; background: var(--now); }

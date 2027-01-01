@@ -2221,6 +2221,39 @@ function review(ctx) {
 /** 商品名（販売元の表記を除く）。 @param {Tx} t */
 const itemName = (t) => t.merchant.replace(/ 販売: .*$/, '');
 
+/** 候補なしの商品で、チェックを付けた明細ID（画面を描き直しても残す） @type {Set<string>} */
+const goodsPicked = new Set();
+/** 候補なしの一覧を開いているか（続けて分類できるように、決めた後も開いておく） */
+let goodsOpen = false;
+
+/** 候補なしの商品：チェックした分を、選んだ分類にまとめて変える。 @param {Ctx} ctx @param {Tx[]} rows @param {(key: string, cat: import('../core/categorize.js').Cat, rows: Tx[]) => Promise<void>} applyAll */
+function goodsPicker(ctx, rows, applyAll) {
+  const ids = new Set(rows.map((t) => t.id));
+  for (const id of goodsPicked) if (!ids.has(id)) goodsPicked.delete(id);
+  const cats = ctx.categoryOptions();
+  const catSel = /** @type {HTMLSelectElement} */ (h('select', { 'aria-label': '大項目' }, h('option', { value: '' }, '大項目…'), [...cats.keys()].filter((c) => c !== '未分類' && c !== '収入').map((c) => h('option', { value: c }, c))));
+  const subSel = /** @type {HTMLSelectElement} */ (h('select', { 'aria-label': '中項目', disabled: true }, h('option', { value: '' }, '中項目…')));
+  const go = /** @type {HTMLButtonElement} */ (h('button', { class: 'primary', onclick: () => applyAll(`${catSel.value}／${subSel.value}`, { category: catSel.value, subcategory: subSel.value }, rows.filter((t) => goodsPicked.has(t.id))) }));
+  const update = () => {
+    go.textContent = goodsPicked.size ? `選んだ${goodsPicked.size}件を分類する` : '商品を選んでください';
+    go.disabled = !goodsPicked.size || !catSel.value || !subSel.value;
+  };
+  catSel.addEventListener('change', () => {
+    subSel.replaceChildren(...[...(cats.get(catSel.value) ?? [])].map((x) => h('option', { value: x }, x)));
+    subSel.disabled = !catSel.value;
+    update();
+  });
+  update();
+  return [
+    h('ul', { class: 'ended-list' }, rows.map((t) =>
+      h('li', null, h('label', null,
+        h('input', { type: 'checkbox', checked: goodsPicked.has(t.id), onchange: (/** @type {Event} */ e) => { if (/** @type {HTMLInputElement} */ (e.currentTarget).checked) goodsPicked.add(t.id); else goodsPicked.delete(t.id); update(); } }),
+        h('span', { class: 'ended-name' }, itemName(t)),
+        h('span', { class: 'money' }, formatYen(-t.amount)))))),
+    h('div', { class: 'goods-bar' }, h('div', { class: 'row2' }, catSel, subSel), go),
+  ];
+}
+
 /** 未分類のAmazonの商品を、商品名からの候補ごとにまとめて出す。押すまでは何も変えない。 @param {Ctx} ctx */
 function amazonTodo(ctx) {
   /** @type {Map<string, {cat: import('../core/categorize.js').Cat | null, rows: Tx[]}>} */
@@ -2243,14 +2276,18 @@ function amazonTodo(ctx) {
   };
   return card(
     `Amazonの未分類（${todo.length}件）`,
-    h('p', { class: 'hint' }, '商品名からの候補です。違うものは商品を押して直してから、まとめて決めてください。'),
+    h('p', { class: 'hint' }, '商品名からの候補です。違うものは、商品を押して直せます。'),
     list.map(([key, { cat, rows }]) =>
       h(
         'details',
-        { class: 'table-toggle' },
+        { class: 'table-toggle', open: !cat && goodsOpen, ontoggle: (/** @type {Event} */ e) => { if (!cat) goodsOpen = /** @type {HTMLDetailsElement} */ (e.currentTarget).open; } },
         h('summary', null, `${key || '候補なし'}（${rows.length}件・${formatYen(-rows.reduce((s, t) => s + t.amount, 0))}）`),
-        h('ul', { class: 'review-list goods' }, rows.map((t) => h('li', null, h('button', { class: 'row-link', onclick: () => editTx(ctx, t) }, h('span', { class: 'row-text' }, itemName(t)), h('span', { class: 'row-value' }, formatYen(-t.amount), icon('chevron')))))),
-        cat ? h('div', { class: 'actions left' }, h('button', { class: 'primary', onclick: () => applyAll(key, cat, rows) }, `${rows.length}件をこの分類にする`)) : null,
+        cat
+          ? [
+              h('div', { class: 'actions left' }, h('button', { class: 'primary', onclick: () => applyAll(key, cat, rows) }, `${rows.length}件をこの分類にする`)),
+              h('ul', { class: 'review-list goods' }, rows.map((t) => h('li', null, h('button', { class: 'row-link', onclick: () => editTx(ctx, t) }, h('span', { class: 'row-text' }, itemName(t)), h('span', { class: 'row-value' }, formatYen(-t.amount), icon('chevron')))))),
+            ]
+          : goodsPicker(ctx, rows, applyAll),
       ),
     ),
   );
