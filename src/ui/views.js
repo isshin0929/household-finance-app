@@ -13,6 +13,7 @@ import { withCategoryEdit, withStoreCategory } from '../core/ledger.js';
 import { toCsv } from '../core/csv.js';
 import { aiPeriod, aiReport } from '../core/ai-export.js';
 import * as LB from '../core/lookback.js';
+import { loanLeft, loanList, loanRelief, subCandidates, subKey, subStatus, subTotals } from '../core/subs.js';
 import { planList, planMonths, planReserve } from '../core/plans.js';
 import { storeGenre, storeIndex, storeKey, storeRanking, storeTx } from '../core/stores.js';
 import { SELF_WINDOW_DAYS } from '../core/transfers.js';
@@ -259,7 +260,7 @@ function lookback(ctx) {
     setEnter(dir);
     ctx.go('', { y: years[at - dir] });
   };
-  const body = h('div', { class: 'stack lookback swipe-body' }, netCard, pace ? paceCard(pace) : null, pace ? planCard(ctx, txs) : null, costCard, seasonCard, yearCard);
+  const body = h('div', { class: 'stack lookback swipe-body' }, year === years[0] ? renewalNotice(ctx) : null, netCard, pace ? paceCard(pace) : null, pace ? planCard(ctx, txs) : null, costCard, seasonCard, yearCard);
   const root = h(
     'div',
     { class: 'stack lookback' },
@@ -291,6 +292,7 @@ const NEWS = [['started', '新しく'], ['raised', '値上がり'], ['stopped', 
 /** 黒字まで、あと月いくらか。棒は元の年の赤字（左端）から黒字（右端）までのどこまで来たか。 @param {NonNullable<ReturnType<typeof LB.blackPace>>} p */
 function paceCard(p) {
   const ok = p.forecast >= 0;
+  const big = p.shift - p.loanShift;
   const now = p.months >= 3 ? '今のペースなら' : `残りが${p.baseLabel}と同じなら`;
   return h(
     'section',
@@ -306,8 +308,19 @@ function paceCard(p) {
         ]
       : null,
     p.months ? h('p', { class: 'lead' }, ok ? `${now}、黒字に届きます。` : `${now}、年間${signedMan(p.forecast)}万円です。`) : null,
-    Math.abs(p.shift) >= 500 ? h('p', { class: 'hint' }, `大きな支払いが${p.baseLabel}より${man(p.shift)}万円${p.shift > 0 ? '少ない' : '多い'}予定を反映しています。`) : null,
+    Math.abs(big) >= 500 ? h('p', { class: 'hint' }, `大きな支払いが${p.baseLabel}より${man(big)}万円${big > 0 ? '少ない' : '多い'}予定を反映しています。`) : null,
+    p.loanShift >= 500 ? h('p', { class: 'hint' }, `ローンが終わって${man(p.loanShift)}万円減る分を反映しています。`) : null,
   );
+}
+
+/** 更新が近い年払いのサブスク。 @param {Ctx} ctx */
+function renewalNotice(ctx) {
+  const L = ctx.state.ledger;
+  const today = localToday();
+  const soon = subStatus(ctx.state.user, L.transactions, today, LB.lastFullMonth(L)).filter((x) => x.soon);
+  if (!soon.length) return null;
+  const when = soon.every((x) => x.next === monthOf(today)) ? '今月' : soon.every((x) => x.next > monthOf(today)) ? '来月' : '今月・来月';
+  return h('a', { class: 'notice', href: '#/fixed?v=subs' }, h('span', null, `${when}更新：${soon[0].sub.name}${soon.length > 1 ? `など${soon.length}件` : ''}`), h('span', null, formatYen(soon.reduce((a, x) => a + x.sub.amount, 0))));
 }
 
 /** ホームの「大きな支払いの予定」。 @param {Ctx} ctx @param {Tx[]} txs */
@@ -397,7 +410,7 @@ function planPage(ctx) {
       R.items.length
         ? [...byMonth].flatMap(([m, xs]) => [
             h('h3', { class: 'plan-month' }, monthName(m)),
-            h('ul', { class: 'plan-list' }, xs.map((x) => h('li', null, h('button', { class: 'row-link', onclick: () => planSheet(ctx, x) }, h('span', { class: 'ended-name' }, x.plan.name, h('small', { class: x.overdue ? 'error' : null }, x.overdue ? '支払い済みですか？' : [x.plan.kind === 'budget' ? '使う予算' : '', REPEAT_LABEL[x.plan.repeat], x.plan.until && x.plan.repeat !== 'once' ? `${monthName(x.plan.until)}まで` : ''].filter(Boolean).join('・'))), h('span', { class: 'row-value' }, formatYen(x.amount), icon('chevron')))))),
+            h('ul', { class: 'plan-list' }, xs.map((x) => h('li', null, h('button', { class: 'row-link', onclick: () => (x.sub ? ctx.go('fixed', { v: 'subs' }) : planSheet(ctx, x)) }, h('span', { class: 'ended-name' }, x.plan.name, h('small', { class: x.overdue ? 'error' : null }, x.sub ? 'サブスクの更新' : x.overdue ? '支払い済みですか？' : [x.plan.kind === 'budget' ? '使う予算' : '', REPEAT_LABEL[x.plan.repeat], x.plan.until && x.plan.repeat !== 'once' ? `${monthName(x.plan.until)}まで` : ''].filter(Boolean).join('・'))), h('span', { class: 'row-value' }, formatYen(x.amount), icon('chevron')))))),
           ])
         : h('p', { class: 'hint' }, '下の一覧から選ぶか、「追加」で登録してください。'),
     ),
@@ -1631,7 +1644,7 @@ function analysis(ctx) {
       { class: 'card' },
       h('p', { class: 'kicker' }, title, until),
       h('p', { class: 'big-number' }, sumNet),
-      h('div', { class: 'pair' }, h('div', null, h('small', null, '収入'), sumIncome), h('div', null, h('small', null, '支出'), sumExpense)),
+      h('div', { class: 'two-col' }, h('div', null, h('small', null, '収入'), sumIncome), h('div', null, h('small', null, '支出'), sumExpense)),
       oneOffLine,
       fixedLine,
     ),
@@ -2200,6 +2213,187 @@ function fixedNews(ctx) {
   );
 }
 
+/** 金額の入力欄の文字を円の整数にする（できなければ NaN）。 @param {string} s */
+const yenOf = (s) => { const t = s.normalize('NFKC').replace(/[,，円¥\\\s]/g, ''); return /^\d+$/.test(t) ? Number(t) : NaN; };
+/** 押すと切り替わる選択ボタン。 @param {string} label @param {[string, string][]} opts @param {string} now @param {(x: string) => void} set */
+function choice(label, opts, now, set) {
+  const bs = opts.map(([k, text]) => h('button', { type: 'button', class: k === now ? 'on' : null, 'aria-pressed': String(k === now), onclick: () => { bs.forEach((b, i) => { b.classList.toggle('on', opts[i][0] === k); b.setAttribute('aria-pressed', String(opts[i][0] === k)); }); set(k); } }, text));
+  return h('div', { class: 'seg wide', role: 'group', 'aria-label': label }, bs);
+}
+/** 一覧の1行（押すと変更）。 @param {string} name @param {any} note @param {string} value @param {() => void} onclick */
+const entryRow = (name, note, value, onclick) => h('li', null, h('button', { class: 'row-link', onclick }, h('span', { class: 'ended-name' }, name, note), h('span', { class: 'row-value' }, value, icon('chevron'))));
+
+/** サブスク。 @param {Ctx} ctx */
+function subsView(ctx) {
+  const L = ctx.state.ledger;
+  const u = ctx.state.user;
+  const today = localToday();
+  const list = subStatus(u, L.transactions, today, LB.lastFullMonth(L));
+  const sum = subTotals(u);
+  const gone = u.dismissed ?? {};
+  const cands = subCandidates(u, L.transactions, today, (k) => !!gone[`sub:${k}`]);
+  const note = (/** @type {typeof list[number]} */ x) => {
+    if (x.missing && x.latest) return h('small', { class: 'error' }, `${monthName(x.latest.date)}のあと、支払いが見当たりません`);
+    if (x.price) return h('small', { class: 'error' }, `前回は${formatYen(x.price)}でした`);
+    return h('small', null, x.sub.cycle === 'month' ? `年 ${formatYen(x.sub.amount * 12)}` : `次の更新：${monthName(x.next)}`);
+  };
+  const group = (/** @type {string} */ title, /** @type {typeof list} */ xs) => (xs.length ? [h('h3', { class: 'plan-month' }, title), h('ul', { class: 'plan-list' }, xs.map((x) => entryRow(x.sub.name, note(x), formatYen(x.sub.amount), () => subSheet(ctx, x.id, x.sub, x.price))))] : []);
+  return [
+    list.length ? h('section', { class: 'card' }, h('p', { class: 'kicker' }, 'サブスクの合計（月あたり）'), h('p', { class: 'big-number' }, formatYen(sum.month)), h('p', { class: 'hint' }, `年 ${formatYen(sum.year)}`)) : null,
+    h(
+      'section',
+      { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', null, '登録したサブスク'), h('button', { class: 'small', onclick: () => subSheet(ctx) }, '追加')),
+      list.length ? [...group('月払い', list.filter((x) => x.sub.cycle === 'month')), ...group('年払い', list.filter((x) => x.sub.cycle === 'year').sort((a, b) => (a.next < b.next ? -1 : 1)))] : h('p', { class: 'hint' }, cands.length ? '下の候補から選ぶか、「追加」で登録してください。' : '「追加」で登録してください。'),
+    ),
+    cands.length
+      ? h(
+          'section',
+          { class: 'card' },
+          h('h2', null, '明細から見つけた候補'),
+          h('ul', { class: 'plan-past' }, cands.map((c) =>
+            h('li', null,
+              h('div', { class: 'plan-past-head' }, h('span', { class: 'ended-name' }, c.sub.name, h('small', null, c.sub.cycle === 'month' ? '月払い' : `年払い・${Number(c.sub.month)}月`)), h('span', { class: 'money' }, formatYen(c.sub.amount))),
+              h('div', { class: 'cand-actions' },
+                h('button', { onclick: () => ctx.saveUser({ ...u, subs: { ...(u.subs ?? {}), [crypto.randomUUID()]: c.sub } }) }, 'サブスクに入れる'),
+                h('button', { onclick: () => ctx.saveUser({ ...u, dismissed: { ...gone, [`sub:${c.key}`]: true } }) }, '違う'))))),
+        )
+      : null,
+  ];
+}
+
+/** サブスクの登録・変更。 @param {Ctx} ctx @param {string} [id] @param {import('../core/subs.js').Sub} [item] @param {number} [price] 前回の支払い額（登録と違うとき） */
+function subSheet(ctx, id, item, price) {
+  const u = ctx.state.user;
+  let cycle = item?.cycle ?? 'month';
+  const name = /** @type {HTMLInputElement} */ (h('input', { type: 'text', value: item?.name ?? '', maxlength: '30', placeholder: '例：動画サービス' }));
+  const amount = /** @type {HTMLInputElement} */ (h('input', { type: 'text', inputmode: 'numeric', value: item ? item.amount.toLocaleString('ja-JP') : '', placeholder: '例：1,000' }));
+  const month = /** @type {HTMLSelectElement} */ (h('select', null, Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, '0')).map((m) => h('option', { value: m, selected: m === (item?.month ?? localToday().slice(5, 7)) }, `${Number(m)}月`))));
+  const monthField = h('label', { class: 'field' }, '更新する月', month);
+  const show = () => { monthField.hidden = cycle !== 'year'; };
+  show();
+  const error = h('p', { class: 'error', role: 'alert' });
+  sheet(item ? 'サブスクを変える' : 'サブスクを追加', (close) => {
+    const save = (/** @type {Record<string, any>} */ subs) => { close(); return ctx.saveUser({ ...u, subs }); };
+    return h(
+      'form',
+      {
+        class: 'plan-form',
+        onsubmit: (/** @type {Event} */ e) => {
+          e.preventDefault();
+          const yen = yenOf(amount.value);
+          if (!name.value.trim()) { error.textContent = '名前を入れてください'; return; }
+          if (!(yen > 0)) { error.textContent = '金額を円で入れてください'; return; }
+          save({ ...(u.subs ?? {}), [id ?? crypto.randomUUID()]: { name: name.value.trim(), amount: yen, cycle, ...(cycle === 'year' ? { month: month.value } : {}), match: item?.match ?? subKey(name.value) } });
+        },
+      },
+      choice('払い方', [['month', '月払い'], ['year', '年払い']], cycle, (k) => { cycle = /** @type {'month'|'year'} */ (k); show(); }),
+      h('label', { class: 'field' }, '名前', name),
+      h('label', { class: 'field' }, '1回の金額（円）', amount),
+      price ? h('button', { type: 'button', onclick: () => { amount.value = price.toLocaleString('ja-JP'); } }, `前回の${formatYen(price)}に直す`) : null,
+      monthField,
+      error,
+      h('div', { class: 'actions sheet-actions' }, h('button', { class: 'button primary', type: 'submit' }, '保存')),
+      id ? h('div', { class: 'plan-more' }, h('button', { type: 'button', class: 'danger', onclick: () => { const subs = { ...(u.subs ?? {}) }; delete subs[id]; save(subs); } }, '削除')) : null,
+    );
+  });
+}
+
+/** ローンの引き落としに当たる固定費。 @param {Ctx} ctx */
+const loanPayers = (ctx) => fixedCostPlan(ctx.state.ledger.transactions, ctx.state.user.fixedOverrides ?? {}).items.filter((x) => /ローン|カード引き落とし/.test(x.subcategory));
+
+/** ローン。 @param {Ctx} ctx */
+function loansView(ctx) {
+  const u = ctx.state.user;
+  const txs = ctx.state.ledger.transactions;
+  const today = localToday();
+  const list = loanList(u).map(([id, loan]) => ({ id, loan, left: loanLeft(loan, txs, today, fixedKeyOf) })).sort((a, b) => ((a.loan.end ?? '9') < (b.loan.end ?? '9') ? -1 : 1));
+  const live = list.filter((x) => !x.left || x.left.count);
+  const relief = loanRelief(u, today);
+  const payers = loanPayers(ctx);
+  // 1本の引き落としに複数のローンが入っていることがあるので、登録した合計と比べる
+  const rest = payers.map((x) => ({ x, left: x.monthlyAmount - live.filter((l) => l.loan.payer === x.key).reduce((a, l) => a + l.loan.amount, 0) })).filter((r) => r.left > Math.max(100, r.x.monthlyAmount * 0.02));
+  const known = live.filter((x) => x.left);
+  return [
+    live.length
+      ? h(
+          'section',
+          { class: 'card' },
+          h('p', { class: 'kicker' }, 'ローンの合計（月）'),
+          h('p', { class: 'big-number' }, formatYen(live.reduce((a, x) => a + x.loan.amount, 0))),
+          known.length ? h('p', { class: 'hint' }, `これから払う合計 ${man(known.reduce((a, x) => a + (x.left?.total ?? 0), 0))}万円${known.length < live.length ? '（終わる月がわかるものだけ）' : ''}`) : null,
+        )
+      : null,
+    relief.length
+      ? h('section', { class: 'card' }, h('h2', null, '軽くなる時期'), h('ul', { class: 'plan-sum' }, relief.map((x, i) => h('li', null, h('span', { class: 'ended-name' }, `${monthName(x.month)}から`, h('small', null, `${x.names.join('・')}が終わる`)), h('span', { class: 'money' }, `月 −${formatYen(x.amount)}`, i ? h('small', { class: 'sum' }, `あわせて −${formatYen(x.sum)}`) : null)))))
+      : null,
+    h(
+      'section',
+      { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', null, '登録したローン'), h('button', { class: 'small', onclick: () => loanSheet(ctx) }, '追加')),
+      list.length
+        ? h('ul', { class: 'plan-list' }, list.map((x) => entryRow(x.loan.name, h('small', null, !x.loan.end ? '終わる月は未登録' : x.left?.count ? `${monthName(x.loan.end)}まで・残り${x.left.count}回・${man(x.left.total)}万円` : `${monthName(x.loan.end)}に終わりました`), formatYen(x.loan.amount), () => loanSheet(ctx, x.id, x.loan))))
+        : h('p', { class: 'hint' }, rest.length ? '下の引き落としから選ぶか、「追加」で登録してください。' : '「追加」で登録してください。'),
+    ),
+    rest.length
+      ? h(
+          'section',
+          { class: 'card' },
+          h('h2', null, '登録していない引き落とし'),
+          h('p', { class: 'hint' }, '1本に複数のローンが入っているときは、分けて登録できます。'),
+          h('ul', { class: 'plan-list' }, rest.map(({ x, left }) => entryRow(chainName(x.merchant), h('small', null, left < x.monthlyAmount ? `${formatYen(x.monthlyAmount)}のうち、残り` : x.account), formatYen(left), () => loanSheet(ctx, undefined, { name: '', amount: left, payer: x.key })))),
+        )
+      : null,
+  ];
+}
+
+/** ローンの登録・変更。 @param {Ctx} ctx @param {string} [id] @param {import('../core/subs.js').Loan} [item] */
+function loanSheet(ctx, id, item) {
+  const u = ctx.state.user;
+  const now = monthOf(localToday());
+  const payers = loanPayers(ctx);
+  const first = item?.end && item.end < now ? item.end : now;
+  const name = /** @type {HTMLInputElement} */ (h('input', { type: 'text', value: item?.name ?? '', maxlength: '30', placeholder: '例：太陽光' }));
+  const amount = /** @type {HTMLInputElement} */ (h('input', { type: 'text', inputmode: 'numeric', value: item ? item.amount.toLocaleString('ja-JP') : '', placeholder: '例：14,000' }));
+  const num = (/** @type {number} */ from, /** @type {number} */ n, /** @type {string} */ unit, /** @type {number} */ cur, /** @type {string} */ label, empty = '') => /** @type {HTMLSelectElement} */ (h('select', { 'aria-label': label }, empty ? h('option', { value: '' }, empty) : null, Array.from({ length: n }, (_, i) => from + i).map((v) => h('option', { value: String(v), selected: v === cur }, `${v}${unit}`))));
+  const year = num(Number(first.slice(0, 4)), 41, '年', Number(item?.end?.slice(0, 4) ?? 0), '終わる年', 'わからない');
+  const month = num(1, 12, '月', Number(item?.end?.slice(5) ?? 1), '終わる月');
+  const showMonth = () => { month.hidden = !year.value; };
+  showMonth();
+  year.addEventListener('change', showMonth);
+  const bonus = /** @type {HTMLInputElement} */ (h('input', { type: 'text', inputmode: 'numeric', value: item?.bonus ? item.bonus.toLocaleString('ja-JP') : '', placeholder: 'なければ空欄' }));
+  const b1 = num(1, 12, '月', Number(item?.bonusMonths?.[0] ?? 6), '賞与月（1回目）');
+  const b2 = num(1, 12, '月', Number(item?.bonusMonths?.[1] ?? 12), '賞与月（2回目）');
+  const payer = /** @type {HTMLSelectElement} */ (h('select', null, h('option', { value: '' }, '選ばない'), payers.map((x) => h('option', { value: x.key, selected: x.key === item?.payer }, `${chainName(x.merchant)}（${formatYen(x.monthlyAmount)}）`)), item?.payer && !payers.some((x) => x.key === item.payer) ? h('option', { value: item.payer, selected: true }, item.payer.split('|')[0]) : null));
+  const error = h('p', { class: 'error', role: 'alert' });
+  sheet(id ? 'ローンを変える' : 'ローンを追加', (close) => {
+    const save = (/** @type {Record<string, any>} */ loans) => { close(); return ctx.saveUser({ ...u, loans }); };
+    return h(
+      'form',
+      {
+        class: 'plan-form',
+        onsubmit: (/** @type {Event} */ e) => {
+          e.preventDefault();
+          const yen = yenOf(amount.value);
+          const extra = bonus.value.trim() ? yenOf(bonus.value) : 0;
+          if (!name.value.trim()) { error.textContent = '名前を入れてください'; return; }
+          if (!(yen > 0) || Number.isNaN(extra)) { error.textContent = '金額を円で入れてください'; return; }
+          const two = (/** @type {HTMLSelectElement} */ x) => x.value.padStart(2, '0');
+          save({ ...(u.loans ?? {}), [id ?? crypto.randomUUID()]: { name: name.value.trim(), amount: yen, ...(year.value ? { end: `${year.value}-${two(month)}` } : {}), ...(extra ? { bonus: extra, bonusMonths: [...new Set([two(b1), two(b2)])] } : {}), ...(payer.value ? { payer: payer.value } : {}) } });
+        },
+      },
+      h('label', { class: 'field' }, '名前', name),
+      h('label', { class: 'field' }, '月々の金額（円）', amount),
+      h('div', { class: 'field' }, '終わる月（最後に払う月）', h('div', { class: 'two-col' }, year, month)),
+      h('details', { class: 'table-toggle', open: !!item?.bonus }, h('summary', null, '賞与月の加算'), h('div', { class: 'plan-form' }, h('label', { class: 'field' }, '加算する額（円）', bonus), h('div', { class: 'two-col' }, b1, b2))),
+      h('label', { class: 'field' }, '引き落としの明細', payer),
+      error,
+      h('div', { class: 'actions sheet-actions' }, h('button', { class: 'button primary', type: 'submit' }, '保存')),
+      id ? h('div', { class: 'plan-more' }, h('button', { type: 'button', class: 'danger', onclick: () => { const loans = { ...(u.loans ?? {}) }; delete loans[id]; save(loans); } }, '削除')) : null,
+    );
+  });
+}
+
 /** 固定費の推移で見る月数 */
 let fixedSpan = 12;
 
@@ -2207,6 +2401,10 @@ let fixedSpan = 12;
 function fixed(ctx) {
   if (!ctx.state.files.length) return empty(ctx);
   const { params } = ctx.route();
+  const view = params.get('v') ?? '';
+  const tabs = h('div', { class: 'seg wide', role: 'group', 'aria-label': '固定費の種類' }, [['', '全体'], ['subs', 'サブスク'], ['loans', 'ローン']].map(([k, label]) => h('button', { class: k === view ? 'on' : null, 'aria-pressed': String(k === view), onclick: () => ctx.go('fixed', k ? { v: k } : {}) }, label)));
+  if (view === 'subs') return h('div', { class: 'stack' }, spendTabs(ctx, 'fixed'), tabs, subsView(ctx));
+  if (view === 'loans') return h('div', { class: 'stack' }, spendTabs(ctx, 'fixed'), tabs, loansView(ctx));
   const ps = Number(params.get('span'));
   if (ps === 12 || ps === 24) fixedSpan = ps;
   const txs = ctx.state.ledger.transactions;
@@ -2275,6 +2473,7 @@ function fixed(ctx) {
     'div',
     { class: 'stack' },
     spendTabs(ctx, 'fixed'),
+    tabs,
     news,
     h(
       'section',

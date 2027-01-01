@@ -6,6 +6,7 @@
  * 支払い済みかどうかは本人が確かめて決める（自動で確定しない）。
  */
 import { expenseOf, fixedKeyOf, isCashflow } from './analytics.js';
+import { subStatus } from './subs.js';
 import { addMonths, monthOf } from './util.js';
 
 /** @typedef {import('./ledger.js').Tx} Tx */
@@ -22,7 +23,7 @@ import { addMonths, monthOf } from './util.js';
  * @property {string} [subcategory]
  *
  * @typedef {{id: string, plan: Plan, month: string, amount: number, done: string}} PlanItem  done＝支払いの明細ID／'paid'（明細なしで済み）／''
- * @typedef {{plans?: Record<string, any>, planDone?: Record<string, string>}} PlanState
+ * @typedef {{plans?: Record<string, any>, planDone?: Record<string, string>, subs?: Record<string, any>}} PlanState
  */
 
 const STEP = { once: 0, year: 12, half: 6 };
@@ -86,7 +87,11 @@ export function nextBonus(txs, today) {
 export function planReserve(u, txs, balances, today) {
   const now = monthOf(today);
   const year = String(Number(now.slice(0, 4)) + (Number(now.slice(5)) >= 11 ? 1 : 0));
-  const items = openPlans(u, txs, today, `${year}-12`);
+  // 年払いのサブスクの更新も用意するお金に入れる（去年と同じ支払いなので、黒字の目標には影響しない）
+  const subs = subStatus(u, txs, today, '')
+    .filter((x) => x.next && x.next <= `${year}-12`)
+    .map((x) => ({ id: x.id, plan: /** @type {Plan} */ ({ name: x.sub.name, amount: x.sub.amount, month: x.next, repeat: 'year', kind: 'pay' }), month: x.next, amount: x.sub.amount, done: '', overdue: false, sub: true }));
+  const items = [...openPlans(u, txs, today, `${year}-12`).map((x) => ({ ...x, sub: false })), ...subs].sort((a, b) => (a.month === b.month ? b.amount - a.amount : a.month < b.month ? -1 : 1));
   const sum = (/** @type {typeof items} */ xs) => xs.reduce((a, x) => a + x.amount, 0);
   const bonus = nextBonus(txs, today);
   const last = balances[balances.length - 1];

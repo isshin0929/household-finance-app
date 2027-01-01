@@ -33,6 +33,8 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  * @property {Record<string, 'yes'>} [newAccounts]  口座名 → 途中で新しく作った口座（それより前の記録は抜けていない）
  * @property {Record<string, 'yes'>} [endedCosts]  明細ID → もう払わない支出（黒字ペースの計算だけで除く）
  * @property {Record<string, import('./plans.js').Plan>} [plans]  これからの大きな支払い
+ * @property {Record<string, import('./subs.js').Sub>} [subs]  サブスク
+ * @property {Record<string, import('./subs.js').Loan>} [loans]  ローン
  * @property {Record<string, string>} [planDone]  予定ID|月 → 支払いの明細ID（明細がないときは 'paid'）
  * @property {Record<string, 'yes'|'no'>} [oneOffs]  明細ID → 一度きり（yes）／ふだんの収支（no＝候補から外す）
  * @property {Record<string, string>} [storeAliases]  お店ランキングでまとめる指定（店のキー → まとめ先のキー）
@@ -110,7 +112,7 @@ export const REFUND_WINDOW_DAYS = 120;
 
 /** @returns {UserState} */
 export function emptyUserState() {
-  return { dict: {}, overrides: {}, links: [], kindOverrides: {}, memos: {}, fixedOverrides: {}, oneOffs: {}, endedCosts: {}, newAccounts: {}, storeAliases: {}, plans: {}, planDone: {} };
+  return { dict: {}, overrides: {}, links: [], kindOverrides: {}, memos: {}, fixedOverrides: {}, oneOffs: {}, endedCosts: {}, newAccounts: {}, storeAliases: {}, plans: {}, planDone: {}, subs: {}, loans: {} };
 }
 
 /**

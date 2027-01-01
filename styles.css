@@ -880,3 +880,11 @@ button.row-link { width: 100%; padding: 4px 0 0; border: 0; border-top: 1px soli
 .plan-form .error { margin: 0; }
 .plan-form .error:empty { display: none; }
 .plan-more { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
+
+/* v54：サブスクとローン */
+.cand-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.cand-actions button { min-height: 44px; }
+.two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.two-col select[hidden] { display: none; }
+.plan-sum .money { text-align: right; }
+.plan-sum .money .sum { display: block; color: var(--text-secondary); font-size: 0.8125rem; font-weight: 400; }
