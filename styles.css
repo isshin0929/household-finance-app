@@ -831,6 +831,7 @@ button.notice { width: 100%; text-align: left; }
 button.row-link { width: 100%; padding: 4px 0 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; color: var(--text-primary); font-weight: 400; text-align: left; }
 .sheet-body button.row-link { margin: 12px 0; padding: 4px 0; border-bottom: 1px solid var(--border); }
 .row-value { min-width: 0; }
+.lookback .row-value { flex: none; }
 .row-text { overflow: hidden; text-overflow: ellipsis; }
 .row-value .icon { flex: none; }
 .goods > li { padding: 0; }

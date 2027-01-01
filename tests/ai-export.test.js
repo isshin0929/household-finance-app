@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildLedger, emptyUserState } from '../src/core/ledger.js';
-import { aiReport } from '../src/core/ai-export.js';
+import { aiPeriod, aiReport } from '../src/core/ai-export.js';
 
 const p2 = (n) => String(n).padStart(2, '0');
 const tx = (date, amount, category, subcategory, type, description, account = 'ひみつ銀行') => ({ account: { institution_name: account, name: account }, amount, category, subcategory, date, description, type });
@@ -39,4 +39,11 @@ test('AI用のデータ：店名・口座名・メモを入れず、合計と注
   assert.match(s, /^食費,30000$/m);
   // 期間を絞ると古い年は出ない
   assert.doesNotMatch(aiReport(sample(), { today: '2030-12-15', years: 1 }), /2029-|^2029,/m);
+  // ファイル名に使う期間は、中身の「対象」と同じ
+  for (const years of [0, 1, 2]) {
+    const p = aiPeriod(sample(), { years });
+    assert.ok(aiReport(sample(), { today: '2030-12-15', years }).includes(`対象：${p?.from}〜${p?.to}　`));
+  }
+  assert.deepEqual(aiPeriod(sample(), { years: 2 }), { from: '2029-01', to: '2030-12' });
+  assert.equal(aiPeriod(buildLedger([], emptyUserState()), {}), null);
 });

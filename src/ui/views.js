@@ -11,7 +11,7 @@ import {
 import { learnKeyFor } from '../core/categorize.js';
 import { withCategoryEdit, withStoreCategory } from '../core/ledger.js';
 import { toCsv } from '../core/csv.js';
-import { aiReport } from '../core/ai-export.js';
+import { aiPeriod, aiReport } from '../core/ai-export.js';
 import * as LB from '../core/lookback.js';
 import { storeGenre, storeIndex, storeKey, storeRanking, storeTx } from '../core/stores.js';
 import { SELF_WINDOW_DAYS } from '../core/transfers.js';
@@ -305,14 +305,14 @@ function paceCard(ctx, p) {
         ]
       : null,
     p.months ? h('p', { class: 'lead' }, ok ? `${now}、黒字に届きます。` : `${now}、年間${signedMan(p.forecast)}万円です。`) : null,
-    p.candidates.length ? h('button', { class: 'row-link', onclick: () => endedSheet(ctx, p) }, h('span', null, 'もう払わない支出'), h('span', { class: 'row-value' }, p.ended.count ? `${p.ended.count}件・${man(p.ended.total)}万円を除く` : '選ぶ', icon('chevron'))) : null,
+    p.candidates.length ? h('button', { class: 'row-link', onclick: () => endedSheet(ctx, p) }, h('span', null, `${p.target}年は払わない支出`), h('span', { class: 'row-value' }, p.ended.count ? `${p.ended.count}件・${man(p.ended.total)}万円` : '選ぶ', icon('chevron'))) : null,
   );
 }
 
-/** 車検など、もう払わない支出を黒字ペースの計算から除く。 @param {Ctx} ctx @param {NonNullable<ReturnType<typeof LB.blackPace>>} p */
+/** 車検など、目標の年には払わない支出を黒字ペースの計算から除く。 @param {Ctx} ctx @param {NonNullable<ReturnType<typeof LB.blackPace>>} p */
 function endedSheet(ctx, p) {
   const ended = { ...(ctx.state.user.endedCosts ?? {}) };
-  sheet('もう払わない支出', (close) => [
+  sheet(`${p.target}年は払わない支出`, (close) => [
     h('p', { class: 'hint' }, '選んだ支出は、黒字までの計算からだけ除きます。'),
     h('ul', { class: 'ended-list' }, p.candidates.map((t) =>
       h('li', null, h('label', null,
@@ -691,8 +691,10 @@ function aiPage(ctx) {
   const s = ctx.state;
   const now = new Date();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  const text = aiReport(s.ledger, { today, cash: (s.settings.basis ?? 'use') === 'cash', years: aiYears, budgets: s.budgets, fixedOverrides: s.user.fixedOverrides });
-  const name = `kakeibo-ai-${today}.md`;
+  const range = { cash: (s.settings.basis ?? 'use') === 'cash', years: aiYears };
+  const text = aiReport(s.ledger, { ...range, today, budgets: s.budgets, fixedOverrides: s.user.fixedOverrides });
+  const period = aiPeriod(s.ledger, range);
+  const name = `kakeibo-ai-${period ? `${period.from}_${period.to}` : today}.md`;
   const copy = async (/** @type {string} */ v, /** @type {string} */ done) => {
     try {
       await navigator.clipboard.writeText(v);

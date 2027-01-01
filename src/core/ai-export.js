@@ -28,6 +28,21 @@ function ranges(months) {
 }
 
 /**
+ * 書き出す期間。ファイル名と中身の「対象」を同じにするため、ここだけで決める。
+ * @param {Ledger} L
+ * @param {{cash?: boolean, years?: number}} o
+ * @returns {{from: string, to: string} | null} 'YYYY-MM'。明細がなければ null
+ */
+export function aiPeriod(L, o) {
+  const all = o.cash ? cashBasis(L.transactions) : L.transactions;
+  if (!all.length) return null;
+  const to = monthOf(all[0].date);
+  const oldest = monthOf(all[all.length - 1].date);
+  const cut = o.years ? `${Number(to.slice(0, 4)) - o.years + 1}-01` : oldest;
+  return { from: cut > oldest ? cut : oldest, to };
+}
+
+/**
  * @param {Ledger} L
  * @param {{today: string, cash?: boolean, years?: number, budgets?: Record<string, number>, fixedOverrides?: Record<string, 'include'|'exclude'>}} o
  *   years: 直近の年数（0 = 全期間）
@@ -35,12 +50,10 @@ function ranges(months) {
  */
 export function aiReport(L, o) {
   const all = o.cash ? cashBasis(L.transactions) : L.transactions;
-  if (!all.length) return '';
+  const period = aiPeriod(L, o);
+  if (!period) return '';
   const last = lastFullMonth(L);
-  const newest = monthOf(all[0].date);
-  const oldest = monthOf(all[all.length - 1].date);
-  const cut = o.years ? `${Number(newest.slice(0, 4)) - o.years + 1}-01` : oldest;
-  const from = cut > oldest ? cut : oldest;
+  const { from, to: newest } = period;
   const txs = all.filter((t) => monthOf(t.date) >= from);
   const months = summarizeBy(txs, 'month');
   const keys = [...months.keys()];
