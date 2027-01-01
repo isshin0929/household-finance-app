@@ -144,7 +144,8 @@ test('黒字ペース：もう払わない支出は元の年からだけ除く',
   assert.ok(a.candidates.includes(t));
   assert.ok(!a.candidates.some((x) => x.subcategory === '家賃・地代'));
   const b = B.blackPace(L, L.transactions, { [t.id]: 'yes' });
-  assert.equal(Math.round(b.base - a.base), 60000);
+  assert.equal(b.base, a.base);
+  assert.equal(Math.round(b.shift), 60000);
   assert.deepEqual(b.ended, { count: 1, total: 60000 });
 });
 

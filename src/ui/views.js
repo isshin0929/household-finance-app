@@ -13,11 +13,12 @@ import { withCategoryEdit, withStoreCategory } from '../core/ledger.js';
 import { toCsv } from '../core/csv.js';
 import { aiPeriod, aiReport } from '../core/ai-export.js';
 import * as LB from '../core/lookback.js';
+import { planList, planMonths, planReserve } from '../core/plans.js';
 import { storeGenre, storeIndex, storeKey, storeRanking, storeTx } from '../core/stores.js';
 import { SELF_WINDOW_DAYS } from '../core/transfers.js';
 import { makeBackup } from '../core/backup.js';
 import { APP_VERSION, CONFIG } from '../config.js';
-import { addMonths, chainName, formatSignedYen, formatYen, monthOf, monthRange, normText } from '../core/util.js';
+import { addMonths, chainName, formatSignedYen, formatYen, localToday, monthOf, monthRange, normText } from '../core/util.js';
 
 /**
  * @typedef {import('../app.js').Ctx} Ctx
@@ -151,7 +152,7 @@ function lookback(ctx) {
   const S = LB.yearSummary(L, txs, year);
   const cands = S.oneOffs ? 0 : oneOffCandidates(txs, ctx.state.user.oneOffs ?? {}).filter((t) => t.date.startsWith(year)).length;
   // 今年を見ているときだけ、黒字までのペースと固定費の変化を出す
-  const pace = year === years[0] ? LB.blackPace(L, txs, ctx.state.user.endedCosts) : null;
+  const pace = year === years[0] ? LB.blackPace(L, txs, ctx.state.user.endedCosts, ctx.state.user) : null;
   const news = year === years[0] ? LB.fixedChanges(L, ctx.state.user.fixedOverrides) : [];
   const netCard = h(
     'section',
@@ -258,7 +259,7 @@ function lookback(ctx) {
     setEnter(dir);
     ctx.go('', { y: years[at - dir] });
   };
-  const body = h('div', { class: 'stack lookback swipe-body' }, netCard, pace ? paceCard(ctx, pace) : null, costCard, seasonCard, yearCard);
+  const body = h('div', { class: 'stack lookback swipe-body' }, netCard, pace ? paceCard(pace) : null, pace ? planCard(ctx, txs) : null, costCard, seasonCard, yearCard);
   const root = h(
     'div',
     { class: 'stack lookback' },
@@ -287,8 +288,8 @@ function accountSheet(ctx, list) {
 /** 固定費の変化の呼び名 @type {['started'|'raised'|'stopped', string][]} */
 const NEWS = [['started', '新しく'], ['raised', '値上がり'], ['stopped', '止まった']];
 
-/** 黒字まで、あと月いくらか。棒は元の年の赤字（左端）から黒字（右端）までのどこまで来たか。 @param {Ctx} ctx @param {NonNullable<ReturnType<typeof LB.blackPace>>} p */
-function paceCard(ctx, p) {
+/** 黒字まで、あと月いくらか。棒は元の年の赤字（左端）から黒字（右端）までのどこまで来たか。 @param {NonNullable<ReturnType<typeof LB.blackPace>>} p */
+function paceCard(p) {
   const ok = p.forecast >= 0;
   const now = p.months >= 3 ? '今のペースなら' : `残りが${p.baseLabel}と同じなら`;
   return h(
@@ -305,22 +306,199 @@ function paceCard(ctx, p) {
         ]
       : null,
     p.months ? h('p', { class: 'lead' }, ok ? `${now}、黒字に届きます。` : `${now}、年間${signedMan(p.forecast)}万円です。`) : null,
-    p.candidates.length ? h('button', { class: 'row-link', onclick: () => endedSheet(ctx, p) }, h('span', null, `${p.target}年は払わない支出`), h('span', { class: 'row-value' }, p.ended.count ? `${p.ended.count}件・${man(p.ended.total)}万円` : '選ぶ', icon('chevron'))) : null,
+    Math.abs(p.shift) >= 500 ? h('p', { class: 'hint' }, `大きな支払いが${p.baseLabel}より${man(p.shift)}万円${p.shift > 0 ? '少ない' : '多い'}予定を反映しています。`) : null,
   );
 }
 
-/** 車検など、目標の年には払わない支出を黒字ペースの計算から除く。 @param {Ctx} ctx @param {NonNullable<ReturnType<typeof LB.blackPace>>} p */
-function endedSheet(ctx, p) {
-  const ended = { ...(ctx.state.user.endedCosts ?? {}) };
-  sheet(`${p.target}年は払わない支出`, (close) => [
-    h('p', { class: 'hint' }, '選んだ支出は、黒字までの計算からだけ除きます。'),
-    h('ul', { class: 'ended-list' }, p.candidates.map((t) =>
-      h('li', null, h('label', null,
-        h('input', { type: 'checkbox', checked: ended[t.id] === 'yes', onchange: (/** @type {Event} */ e) => { if (/** @type {HTMLInputElement} */ (e.currentTarget).checked) ended[t.id] = 'yes'; else delete ended[t.id]; } }),
-        h('span', { class: 'ended-name' }, chainName(t.merchant || t.description), h('small', null, `${Number(t.date.slice(0, 4))}年${Number(t.date.slice(5, 7))}月・${t.memo || t.subcategory || t.category}`)),
-        h('span', { class: 'money' }, formatYen(expenseOf(t))))))),
-    h('div', { class: 'actions sheet-actions' }, h('button', { class: 'button primary', onclick: async () => { close(); await ctx.saveUser({ ...ctx.state.user, endedCosts: ended }); } }, '決定')),
-  ]);
+/** ホームの「大きな支払いの予定」。 @param {Ctx} ctx @param {Tx[]} txs */
+function planCard(ctx, txs) {
+  const R = planReserve(ctx.state.user, txs, ctx.state.ledger.balances, localToday());
+  const link = (/** @type {string} */ text) => h('a', { class: 'row-link', href: '#/plan' }, h('span', null, text), h('span', { class: 'row-value' }, icon('chevron')));
+  if (!R.items.length) {
+    return h('section', { class: 'card' }, h('p', { class: 'kicker' }, '大きな支払いの予定'), h('p', null, '税金や授業料などを登録すると、用意しておく額がわかります。'), link('登録する'));
+  }
+  return h(
+    'section',
+    { class: 'card pace' },
+    h('p', { class: 'kicker' }, R.bonus ? `${Number(R.bonus.slice(5))}月の賞与までに用意するお金` : `${R.year}年中に用意するお金`),
+    h('p', { class: 'big-number' }, man(R.bonus ? R.toBonus : R.total), h('small', null, '万円')),
+    R.bonus ? h('p', { class: 'hint' }, `${R.year}年中では ${man(R.total)}万円`) : null,
+    link('予定を見る・登録する'),
+  );
+}
+
+/** @param {string} ym */
+const monthName = (ym) => `${Number(ym.slice(0, 4))}年${Number(ym.slice(5, 7))}月`;
+const REPEAT_LABEL = { once: '1回だけ', year: '毎年', half: '半年ごと' };
+
+/** 去年の大きな支払いのうち、はじめから見せる件数（金額の大きい順） */
+const PAST_TOP = 6;
+let pastOpen = false;
+
+/** 大きな支払いの予定。 @param {Ctx} ctx */
+function planPage(ctx) {
+  const L = ctx.state.ledger;
+  if (!L.transactions.length) return empty(ctx);
+  const u = ctx.state.user;
+  const today = localToday();
+  const txs = (ctx.state.settings.basis ?? 'use') === 'cash' ? cashBasis(L.transactions) : L.transactions;
+  const R = planReserve(u, txs, L.balances, today);
+  const p = LB.blackPace(L, txs, u.endedCosts, u);
+  const asks = ctx.openReviews().filter((r) => r.type === 'plan-paid').length;
+  /** @type {Map<string, typeof R.items>} */
+  const byMonth = new Map();
+  for (const x of R.items) byMonth.set(x.month, [...(byMonth.get(x.month) ?? []), x]);
+  const line = (/** @type {string} */ label, /** @type {string} */ v, cls = '', note = '') => h('li', { class: cls }, h('span', { class: 'ended-name' }, label, note ? h('small', null, note) : null), h('span', { class: 'money' }, v));
+  const yen = (/** @type {number} */ v) => `${v < 0 ? '−' : ''}${man(v)}万円`;
+  // 去年の大きな支払い：今年もあるかを選ぶ
+  const taken = new Map(planList(u).filter(([, x]) => x.from).map(([id, x]) => [x.from, id]));
+  // 年の途中は、これから払う月の分だけを出す
+  const past = p ? p.candidates.filter((t) => Number(t.date.slice(5, 7)) > p.months && !Object.values(u.planDone ?? {}).includes(t.id)) : [];
+  const choose = (/** @type {Tx} */ t, /** @type {'yes'|'no'} */ v) => {
+    const ended = { ...(u.endedCosts ?? {}) };
+    const plans = { ...(u.plans ?? {}) };
+    const id = taken.get(t.id);
+    const was = ended[t.id] === 'yes' ? 'no' : id ? 'yes' : '';
+    delete ended[t.id];
+    if (id) delete plans[id];
+    if (v !== was) {
+      if (v === 'no') ended[t.id] = 'yes';
+      else {
+        // 去年の月を目標の年に移す
+        const month = `${/** @type {NonNullable<typeof p>} */ (p).target}-${t.date.slice(5, 7)}`;
+        plans[crypto.randomUUID()] = { name: t.memo || chainName(t.merchant || t.description).slice(0, 30), amount: expenseOf(t), month, repeat: 'year', kind: 'pay', from: t.id };
+      }
+    }
+    return ctx.saveUser({ ...u, endedCosts: ended, plans });
+  };
+  return h(
+    'div',
+    { class: 'stack' },
+    asks ? h('a', { class: 'notice', href: '#/review' }, `支払い済みかもしれない予定が${asks}件あります`) : null,
+    R.items.length
+      ? h(
+          'section',
+          { class: 'card' },
+          h('p', { class: 'kicker' }, '用意するお金'),
+          h(
+            'ul',
+            { class: 'plan-sum' },
+            R.bonus ? line(`${Number(R.bonus.slice(5))}月の賞与まで`, yen(R.toBonus), 'main') : null,
+            line(`${R.year}年中`, yen(R.total), R.bonus ? '' : 'main'),
+            R.cash != null ? line('今の預金', yen(R.cash), '', 'カードの未払いを引いた額') : null,
+            R.cash != null ? line(R.bonus ? '賞与までの分を除いた残り' : '予定を除いた残り', yen(R.cash - (R.bonus ? R.toBonus : R.total)), R.cash < (R.bonus ? R.toBonus : R.total) ? 'short' : '') : null,
+          ),
+        )
+      : null,
+    h(
+      'section',
+      { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', null, 'これからの支払い'), h('button', { class: 'small', onclick: () => planSheet(ctx) }, '追加')),
+      R.items.length
+        ? [...byMonth].flatMap(([m, xs]) => [
+            h('h3', { class: 'plan-month' }, monthName(m)),
+            h('ul', { class: 'plan-list' }, xs.map((x) => h('li', null, h('button', { class: 'row-link', onclick: () => planSheet(ctx, x) }, h('span', { class: 'ended-name' }, x.plan.name, h('small', { class: x.overdue ? 'error' : null }, x.overdue ? '支払い済みですか？' : [x.plan.kind === 'budget' ? '使う予算' : '', REPEAT_LABEL[x.plan.repeat], x.plan.until && x.plan.repeat !== 'once' ? `${monthName(x.plan.until)}まで` : ''].filter(Boolean).join('・'))), h('span', { class: 'row-value' }, formatYen(x.amount), icon('chevron')))))),
+          ])
+        : h('p', { class: 'hint' }, '下の一覧から選ぶか、「追加」で登録してください。'),
+    ),
+    past.length && p
+      ? h(
+          'section',
+          { class: 'card' },
+          h('h2', null, `${p.baseLabel}の大きな支払い`),
+          h('p', { class: 'hint' }, `${p.target}年もあるかを選んでください。選ぶまでは、同じ額がかかるものとして黒字の目標に入ります。`),
+          [past.slice(0, PAST_TOP), past.slice(PAST_TOP)].map((part, i) => {
+            const ul = h('ul', { class: 'plan-past' }, part.map((t) => {
+              const now = (u.endedCosts ?? {})[t.id] === 'yes' ? 'no' : taken.has(t.id) ? 'yes' : '';
+              return h(
+                'li',
+                null,
+                h('div', { class: 'plan-past-head' }, h('span', { class: 'ended-name' }, t.memo || chainName(t.merchant || t.description), h('small', null, `${monthName(t.date)}・${t.subcategory || t.category}`)), h('span', { class: 'money' }, formatYen(expenseOf(t)))),
+                h('div', { class: 'seg wide', role: 'group', 'aria-label': `${p.target}年もあるか` }, [['yes', 'ある'], ['no', 'ない']].map(([v, label]) => h('button', { class: now === v ? 'on' : null, 'aria-pressed': String(now === v), onclick: () => choose(t, /** @type {'yes'|'no'} */ (v)) }, label))),
+              );
+            }));
+            if (!i) return ul;
+            if (!part.length) return null;
+            return h('details', { class: 'table-toggle', open: pastOpen, ontoggle: (/** @type {Event} */ e) => { pastOpen = /** @type {HTMLDetailsElement} */ (e.currentTarget).open; } }, h('summary', null, `ほかの${part.length}件を見る`), ul);
+          }),
+        )
+      : null,
+  );
+}
+
+/** 予定の登録・変更。 @param {Ctx} ctx @param {import('../core/plans.js').PlanItem} [item] */
+function planSheet(ctx, item) {
+  const u = ctx.state.user;
+  /** @type {import('../core/plans.js').Plan} */
+  const v = item ? { ...item.plan } : { name: '', amount: 0, month: addMonths(monthOf(localToday()), 1), repeat: 'year', kind: 'pay' };
+  const first = [v.month, item?.month ?? v.month, monthOf(localToday())].sort()[0];
+  const name = /** @type {HTMLInputElement} */ (h('input', { type: 'text', value: v.name, maxlength: '30', placeholder: '例：固定資産税' }));
+  const amount = /** @type {HTMLInputElement} */ (h('input', { type: 'text', inputmode: 'numeric', value: v.amount ? v.amount.toLocaleString('ja-JP') : '', placeholder: '例：110,000' }));
+  const month = /** @type {HTMLSelectElement} */ (h('select', null, Array.from({ length: 36 }, (_, i) => addMonths(first, i)).map((m) => h('option', { value: m, selected: m === v.month }, monthName(m)))));
+  const cur = `${v.category ?? '趣味・娯楽'}|${v.subcategory ?? '旅行'}`;
+  const cat = /** @type {HTMLSelectElement} */ (h('select', null, [...ctx.categoryOptions()].filter(([c]) => c !== '収入').map(([c, subs]) => h('optgroup', { label: c }, [...subs].map((x) => h('option', { value: `${c}|${x}`, selected: `${c}|${x}` === cur }, x))))));
+  const error = h('p', { class: 'error', role: 'alert' });
+  const catField = h('label', { class: 'field' }, '分類', cat, h('small', { class: 'hint' }, '去年の同じ月の、同じ分類の支出と入れ替えて計算します。'));
+  /** @template {string} T @param {string} label @param {[T, string][]} opts @param {T} now @param {(x: T) => void} set */
+  const seg = (label, opts, now, set) => {
+    const bs = opts.map(([k, text]) => h('button', { type: 'button', class: k === now ? 'on' : null, 'aria-pressed': String(k === now), onclick: () => { bs.forEach((b, i) => { b.classList.toggle('on', opts[i][0] === k); b.setAttribute('aria-pressed', String(opts[i][0] === k)); }); set(k); } }, text));
+    return h('div', { class: 'seg wide', role: 'group', 'aria-label': label }, bs);
+  };
+  const kind = () => { catField.hidden = v.kind !== 'budget'; };
+  kind();
+  // 繰り返しの終わり。払う月だけを選べるように、月と間隔から作り直す
+  const until = /** @type {HTMLSelectElement} */ (h('select', null));
+  const untilField = h('label', { class: 'field' }, 'いつまで', until);
+  const ends = (/** @type {string} */ keep) => {
+    untilField.hidden = v.repeat === 'once';
+    if (v.repeat === 'once') return;
+    const all = planMonths({ ...v, month: month.value, until: undefined }, month.value, addMonths(month.value, 120));
+    until.replaceChildren(h('option', { value: '' }, 'ずっと'), ...all.map((m, i) => h('option', { value: m }, `${monthName(m)}まで（全${i + 1}回）`)));
+    until.value = all.includes(keep) ? keep : '';
+  };
+  ends(v.until ?? '');
+  month.addEventListener('change', () => ends(until.value));
+  sheet(item ? '予定を変える' : '予定を追加', (close) => {
+    const save = (/** @type {Partial<import('../core/ledger.js').UserState>} */ x) => { close(); return ctx.saveUser({ ...u, ...x }); };
+    return h(
+      'form',
+      {
+        class: 'plan-form',
+        onsubmit: (/** @type {Event} */ e) => {
+          e.preventDefault();
+          const yen = Number(amount.value.normalize('NFKC').replace(/[,，円\s]/g, ''));
+          if (!name.value.trim()) { error.textContent = '名前を入れてください'; return; }
+          if (!Number.isInteger(yen) || yen <= 0) { error.textContent = '金額を円で入れてください'; return; }
+          const [category, subcategory] = cat.value.split('|');
+          const { from, ...rest } = v;
+          const end = rest.repeat === 'once' ? '' : until.value;
+          const next = { name: name.value.trim(), amount: yen, month: month.value, repeat: rest.repeat, kind: rest.kind, ...(end ? { until: end } : {}), ...(rest.kind === 'budget' ? { category, subcategory } : from ? { from } : {}) };
+          save({ plans: { ...(u.plans ?? {}), [item?.id ?? crypto.randomUUID()]: next } });
+        },
+      },
+      seg('種類', [['pay', '1回の支払い'], ['budget', '使う予算（旅行など）']], v.kind, (k) => { v.kind = k; kind(); }),
+      h('label', { class: 'field' }, '名前', name),
+      h('label', { class: 'field' }, '金額（円）', amount),
+      catField,
+      h('label', { class: 'field' }, v.repeat === 'once' || !item ? '払う月' : '最初に払う月', month),
+      seg('繰り返し', [['once', '1回だけ'], ['year', '毎年'], ['half', '半年ごと']], v.repeat, (k) => { v.repeat = k; ends(until.value); }),
+      untilField,
+      error,
+      h('div', { class: 'actions sheet-actions' }, h('button', { class: 'button primary', type: 'submit' }, '保存')),
+      item
+        ? h(
+            'div',
+            { class: 'plan-more' },
+            item.plan.kind === 'pay' && item.month <= addMonths(monthOf(localToday()), 1) ? h('button', { type: 'button', onclick: () => save({ planDone: { ...(u.planDone ?? {}), [`${item.id}|${item.month}`]: 'paid' } }) }, `${Number(item.month.slice(5))}月分は支払い済み`) : null,
+            h('button', { type: 'button', class: 'danger', onclick: () => {
+              const plans = { ...(u.plans ?? {}) };
+              delete plans[item.id];
+              save({ plans, planDone: Object.fromEntries(Object.entries(u.planDone ?? {}).filter(([k]) => !k.startsWith(`${item.id}|`))) });
+            } }, item.plan.repeat === 'once' ? '削除' : '繰り返しごと削除'),
+          )
+        : null,
+    );
+  });
 }
 
 /** 季節 × 3年の棒グラフ。 @param {ReturnType<typeof LB.seasonCosts>} Z @param {(i: number) => void} onSelect */
@@ -798,6 +976,7 @@ function more(ctx) {
       ['excluded', '集計から外した明細', 'repeat', '口座間の移動・カードへの支払い・Amazonの請求'],
     ]),
     group('見る', [
+      ['plan', '大きな支払いの予定', 'calendar', '用意しておくお金と、黒字の目標への反映'],
       ['budget', '目標', 'target', '大分類・中分類ごとの月の目標金額'],
       ['ai', 'AI用のデータ', 'question', '集計した数字をAIに渡して質問する'],
     ]),
@@ -2148,6 +2327,7 @@ const REVIEW_TITLE = {
   'refund-unlinked': '元の支払いが見つからない返金',
   'unknown-content': '未対応の取引内容',
   'amazon-charge': '二重かもしれないAmazonの請求',
+  'plan-paid': '予定していた支払いですか？',
 };
 
 /** @param {Ctx} ctx */
@@ -2199,6 +2379,9 @@ function review(ctx) {
             } else if (type === 'amazon-charge') {
               actions.push(h('button', { onclick: () => setKind(t.id, 'transfer') }, '二重なので外す'));
               actions.push(h('button', { onclick: () => setKind(t.id, 'expense') }, '支出に残す'));
+            } else if (type === 'plan-paid') {
+              actions.push(h('button', { onclick: () => ctx.saveUser({ ...ctx.state.user, planDone: { ...(ctx.state.user.planDone ?? {}), [String(r.planKey)]: t.id } }) }, 'はい'));
+              actions.push(h('button', { onclick: () => dismiss(r) }, '違う'));
             } else if (type === 'charge-unmatched') {
               actions.push(h('button', { onclick: () => dismiss(r) }, '確認済みにする'));
             } else {
@@ -2547,4 +2730,4 @@ function driveCard(ctx) {
 }
 
 /** @type {Record<string, (ctx: Ctx) => Node>} */
-export const views = { '': lookback, spend: analysis, tx: transactions, accounts, calendar, stores, paypay: stores, budget, fixed, review, data, assets, more, uncat, oneoff, excluded, ai: aiPage };
+export const views = { '': lookback, spend: analysis, tx: transactions, accounts, calendar, stores, paypay: stores, budget, fixed, review, data, assets, more, uncat, oneoff, excluded, ai: aiPage, plan: planPage };

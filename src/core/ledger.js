@@ -32,6 +32,8 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  * @property {Record<string, 'include'|'exclude'>} [fixedOverrides]  固定費の手動指定（取引先キー → 含める／外す）
  * @property {Record<string, 'yes'>} [newAccounts]  口座名 → 途中で新しく作った口座（それより前の記録は抜けていない）
  * @property {Record<string, 'yes'>} [endedCosts]  明細ID → もう払わない支出（黒字ペースの計算だけで除く）
+ * @property {Record<string, import('./plans.js').Plan>} [plans]  これからの大きな支払い
+ * @property {Record<string, string>} [planDone]  予定ID|月 → 支払いの明細ID（明細がないときは 'paid'）
  * @property {Record<string, 'yes'|'no'>} [oneOffs]  明細ID → 一度きり（yes）／ふだんの収支（no＝候補から外す）
  * @property {Record<string, string>} [storeAliases]  お店ランキングでまとめる指定（店のキー → まとめ先のキー）
  *
@@ -62,9 +64,10 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  * @property {any} raw
  *
  * @typedef {object} ReviewItem
- * @property {'rtk-unmatched'|'charge-unmatched'|'refund-unlinked'|'unknown-content'|'amazon-charge'|'amazon-category'} type
+ * @property {'rtk-unmatched'|'charge-unmatched'|'refund-unlinked'|'unknown-content'|'amazon-charge'|'amazon-category'|'plan-paid'} type
  * @property {string} txId  amazon-category は全件で1つなので空文字
  * @property {string} message
+ * @property {string} [planKey]  plan-paid の予定ID|月
  * @property {string} [candidateId]  対応していそうな明細
  * @property {boolean} [covered]  対応する相手側データの期間内か
  *
@@ -107,7 +110,7 @@ export const REFUND_WINDOW_DAYS = 120;
 
 /** @returns {UserState} */
 export function emptyUserState() {
-  return { dict: {}, overrides: {}, links: [], kindOverrides: {}, memos: {}, fixedOverrides: {}, oneOffs: {}, endedCosts: {}, newAccounts: {}, storeAliases: {} };
+  return { dict: {}, overrides: {}, links: [], kindOverrides: {}, memos: {}, fixedOverrides: {}, oneOffs: {}, endedCosts: {}, newAccounts: {}, storeAliases: {}, plans: {}, planDone: {} };
 }
 
 /**

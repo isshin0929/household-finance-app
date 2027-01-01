@@ -6,6 +6,7 @@
  * - 途中から記録が始まった口座がある年の収支
  */
 import { detectRecurring, expenseOf, FIXED_MIN_AMOUNT, fixedCostKey, fixedKeyOf, incomeOf, isCashflow, oneOffTotals } from './analytics.js';
+import { planEffect } from './plans.js';
 import { addMonths, chainName, monthOf } from './util.js';
 
 /** @typedef {import('./ledger.js').Tx} Tx */
@@ -376,9 +377,10 @@ const ENDED_MIN = 30000;
 /**
  * 黒字までのペース。11月分までそろったら来年の、それまでは今年の黒字を目指す。
  * 比べる元（base）は、今年なら前の年、来年なら直近12か月。1年分の記録がなければ null。
- * @param {Ledger} L @param {Tx[]} txs @param {Record<string, 'yes'>} [ended]  もう払わない支出（元の年からだけ除く）
+ * @param {Ledger} L @param {Tx[]} txs @param {Record<string, 'yes'>} [ended]  今年は払わない支出（元の年からだけ除く）
+ * @param {import('./plans.js').PlanState} [plans]  大きな支払いの予定（元の年の同じ支払いと入れ替える）
  */
-export function blackPace(L, txs, ended = {}) {
+export function blackPace(L, txs, ended = {}, plans = {}) {
   const last = lastFullMonth(L);
   if (!last) return null;
   const n = Number(last.slice(5));
@@ -387,20 +389,25 @@ export function blackPace(L, txs, ended = {}) {
   const prev = String(Number(target) - 1);
   const r = next ? { from: `${addMonths(last, -11)}-01`, to: lastDay(last) } : span(prev, 1, 12);
   if (monthOf(r.from) < monthOf(L.coverage.mf?.from ?? txs[txs.length - 1].date)) return null;
-  const list = txs.filter((t) => !(ended[t.id] === 'yes' && t.date <= r.to));
   const net = (/** @type {Tx[]} */ xs, /** @type {{from: string, to: string}} */ p) => xs.reduce((a, t) => (isCashflow(t) && within(t, p) ? a + incomeOf(t) - expenseOf(t) : a), 0) - oneOffTotals(xs, p).net;
-  const base = net(list, r);
+  const base = net(txs, r);
   const months = next ? 0 : n;
+  const plan = planEffect(plans, txs, r, target, months);
+  const list = txs.filter((t) => !(ended[t.id] === 'yes' && t.date <= r.to) && !plan.replaced(t));
   const left = 12 - months;
   // 残りの月が元の年と同じだった場合の年間収支
-  let same = base;
-  let forecast = base;
+  let raw = base;
+  let same = net(list, r) - plan.left;
+  let forecast = same;
   if (months) {
     const cur = span(target, 1, months);
-    same = net(list, cur) + net(list, span(prev, months + 1, 12));
+    const rest = span(prev, months + 1, 12);
+    raw = net(txs, cur) + net(txs, rest);
+    same = net(list, cur) + net(list, rest) - plan.left;
     // 途中から記録が始まった口座は、良くなったように見えるので伸びの計算から除く
     const names = new Set(lateAccounts(txs, prev, L.newAccounts).map((a) => a.account));
-    const old = list.filter((t) => t.source !== 'mf' || !names.has(t.account));
+    // 予定の支払いは、月ごとのぶれになるので伸びには入れない
+    const old = list.filter((t) => (t.source !== 'mf' || !names.has(t.account)) && !plan.lump(t));
     const gain = (net(old, cur) - net(old, span(prev, 1, months))) / months;
     // 1〜2か月分だけで1年を見通すとぶれるので、3か月分そろってから伸びを延ばす
     forecast = months >= 3 ? same + gain * left : same;
@@ -419,6 +426,8 @@ export function blackPace(L, txs, ended = {}) {
     need: Math.max(0, -same) / left,
     forecast,
     progress: forecast >= 0 ? 1 : base < 0 ? Math.max(0, (forecast - base) / -base) : 0,
+    // 大きな支払いの予定と「今年はない」を反映して、どれだけ変わるか（＋は良くなる）
+    shift: same - raw,
     ended: { count: marked.length, total: marked.reduce((a, t) => a + expenseOf(t), 0) },
     // 毎月のように出ていく支出は候補にしない
     candidates: inBase.filter((t) => ended[t.id] === 'yes' || (expenseOf(t) >= ENDED_MIN && (seen.get(fixedKeyOf(t))?.size ?? 0) <= 3)).sort((a, b) => expenseOf(b) - expenseOf(a)).slice(0, 30),

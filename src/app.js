@@ -2,7 +2,8 @@
 import { buildLedger, emptyUserState } from './core/ledger.js';
 import { parseFile } from './core/parse.js';
 import { BASE_CATEGORIES } from './core/categorize.js';
-import { sha256Hex } from './core/util.js';
+import { formatYen, localToday, sha256Hex } from './core/util.js';
+import { planMatches } from './core/plans.js';
 import { isBackup, isEncryptedBackup, readBackup } from './core/backup.js';
 import * as db from './store/db.js';
 import { dialog, h, replace, toast } from './ui/dom.js';
@@ -286,11 +287,11 @@ const TABS = /** @type {const} */ ([
   ['more', 'メニュー', 'menu'],
 ]);
 /** メニューから開く画面（タブはメニューを光らせる） */
-const MENU_PAGES = ['budget', 'review', 'data', 'uncat', 'oneoff', 'excluded', 'ai'];
+const MENU_PAGES = ['budget', 'review', 'data', 'uncat', 'oneoff', 'excluded', 'ai', 'plan'];
 /** 画面の見出し */
 const TITLES = /** @type {Record<string, string>} */ ({
   '': 'ふりかえり', spend: '収支', tx: '入出金', accounts: '資産', assets: '資産', more: 'メニュー',
-  stores: '入出金', paypay: '入出金', calendar: '入出金', budget: '目標', fixed: '収支', review: '要確認', data: 'データ', uncat: '未分類の整理', oneoff: '一度きりの入出金', excluded: '集計から外した明細', ai: 'AI用のデータ',
+  stores: '入出金', paypay: '入出金', calendar: '入出金', budget: '目標', fixed: '収支', review: '要確認', data: 'データ', uncat: '未分類の整理', oneoff: '一度きりの入出金', excluded: '集計から外した明細', ai: 'AI用のデータ', plan: '大きな支払いの予定',
 });
 
 function rebuild() {
@@ -300,7 +301,8 @@ function rebuild() {
 /** 未対応の要確認件数（確認済みにしたものを除く）。 */
 function openReviews() {
   const d = state.user.dismissed ?? {};
-  return state.ledger.reviews.filter((r) => !d[`${r.type}:${r.txId}`]);
+  const plans = planMatches(state.user, state.ledger.transactions, localToday(), (id) => !!d[`plan-paid:${id}`]).map((m) => /** @type {import('./core/ledger.js').ReviewItem} */ ({ type: 'plan-paid', txId: m.tx.id, planKey: `${m.id}|${m.month}`, message: `予定：${m.name}（${Number(m.month.slice(5))}月・${formatYen(m.amount)}）` }));
+  return [...plans, ...state.ledger.reviews.filter((r) => !d[`${r.type}:${r.txId}`])];
 }
 
 /** カテゴリ選択肢（MF の体系 + 取り込んだ明細に現れたもの）。 */

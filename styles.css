@@ -857,3 +857,26 @@ button.row-link { width: 100%; padding: 4px 0 0; border: 0; border-top: 1px soli
 .store-name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .store-tag { flex: none; padding: 1px 6px; border-radius: 6px; background: var(--surface-2); color: var(--text-secondary); font-weight: 400; }
 .sub-list .cat-name small { margin-left: 6px; font-size: 0.8125rem; color: var(--text-secondary); }
+
+/* v53：大きな支払いの予定 */
+.plan-sum, .plan-list, .plan-past { margin: 0; padding: 0; list-style: none; }
+.plan-sum li { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 8px 0; border-top: 1px solid var(--border); }
+.plan-sum li:first-child { border-top: 0; }
+.plan-sum .money { flex: none; color: var(--text-primary); }
+.plan-sum .main .money { font-size: 1.5rem; font-weight: 700; }
+.plan-sum .short .money { color: var(--neg); }
+.plan-month { margin: 16px 0 0; color: var(--text-secondary); font-size: 0.875rem; font-weight: 500; }
+.plan-list button.row-link { margin: 0; padding: 8px 0; border-top: 0; }
+.plan-list li + li { border-top: 1px solid var(--border); }
+.plan-list .row-value { flex: none; }
+.plan-list small.error { color: var(--neg); }
+.plan-past li { padding: 12px 0; border-top: 1px solid var(--border); }
+.plan-past-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 8px; }
+.plan-past-head .money { flex: none; color: var(--text-primary); }
+.plan-form { display: grid; gap: 16px; }
+.plan-form .field { display: grid; gap: 4px; margin: 0; }
+.plan-form .field[hidden] { display: none; }
+.plan-form input, .plan-form select { width: 100%; min-width: 0; margin: 0; }
+.plan-form .error { margin: 0; }
+.plan-form .error:empty { display: none; }
+.plan-more { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
