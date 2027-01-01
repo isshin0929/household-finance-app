@@ -13,7 +13,7 @@ const MAGIC = 'kakeibo-settings';
  */
 
 /** 保存する項目（キー → 値の表）。links だけは配列なので別に扱う。 */
-const MAPS = /** @type {const} */ (['dict', 'overrides', 'kindOverrides', 'memos', 'fixedOverrides', 'oneOffs', 'endedCosts', 'storeAliases', 'dismissed']);
+const MAPS = /** @type {const} */ (['dict', 'overrides', 'kindOverrides', 'memos', 'fixedOverrides', 'oneOffs', 'endedCosts', 'newAccounts', 'storeAliases', 'dismissed']);
 
 /** @param {unknown} v @returns {Record<string, any>} */
 const asMap = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? /** @type {Record<string, any>} */ (v) : {});

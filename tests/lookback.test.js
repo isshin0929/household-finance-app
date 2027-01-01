@@ -199,3 +199,14 @@ test('明細のそろい方：月末に明細がなくても、月末日付の�
   assert.deepEqual([after.coverage.mf.to, B.lastFullMonth(after)], ['2030-12-31', '2030-12']);
   assert.equal(B.comparePeriod(after, after.transactions, 'month', '2030-12', 'expense').reason, '');
 });
+
+test('途中から始まった口座：新しく作ったと答えた口座は、不足とみなさず比較にも入れる', () => {
+  const L = sample({ late: true });
+  const M = { ...L, newAccounts: new Set(['あとから銀行']) };
+  assert.equal(B.lateAccounts(L.transactions, '2029', L.newAccounts).length, 1);
+  assert.equal(B.lateAccounts(M.transactions, '2029', M.newAccounts).length, 0);
+  // 比べる額に、あとから銀行の入金 15,000×11 が入る
+  assert.equal(B.yearSummary(L, L.transactions, '2030').versus, '去年の同じ時期より4.4万円良い結果です。');
+  const s = B.yearSummary(M, M.transactions, '2030');
+  assert.deepEqual([s.versus, s.late], ['去年の同じ時期より20.9万円良い結果です。', []]);
+});

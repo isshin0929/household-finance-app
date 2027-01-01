@@ -1,5 +1,6 @@
 // @ts-check
 /** 画面群。すべて ctx（状態と操作）を受け取って DOM を返す純粋な描画関数。 */
+import { amazonHint, amazonUncategorized, isAmazonItem } from '../core/amazon.js';
 import { h, s, dialog, download, toast } from './dom.js';
 import { categoryColor, categoryIcon, categoryIconName, icon } from './icons.js';
 import { barChart, donut, hbars, legend, lineChart, meter } from './charts.js';
@@ -219,12 +220,14 @@ function lookback(ctx) {
   );
 
   // 4. 年ごと
-  const nets = years.filter((k) => k <= year).slice(0, 5).map((k) => ({ ...LB.yearNet(L, txs, k), late: LB.lateAccounts(txs, k).length > 0 }));
+  const nets = years.filter((k) => k <= year).slice(0, 5).map((k) => ({ ...LB.yearNet(L, txs, k), late: LB.lateAccounts(txs, k, L.newAccounts).length > 0 }));
   const top = Math.max(1, ...nets.map((n) => Math.abs(n.net)));
   // 見出しは、12か月そろっていて記録に不足のない年だけで数える
   const whole = nets.filter((n) => n.months === 12 && !n.late);
   const red = whole.filter((n) => n.net < 0).length;
   const yearsHeadline = whole.length < 2 ? '年ごとの黒字と赤字' : red === 0 ? `記録がそろう${whole.length}年は、すべて黒字` : red === whole.length ? `記録がそろう${whole.length}年は、すべて赤字` : `記録がそろう${whole.length}年のうち、赤字は${red}年`;
+  // 途中から記録が始まった口座。新しく作った口座なら、本人の答えで印を消せる
+  const begun = LB.lateAccounts(txs, nets[nets.length - 1]?.year ?? year);
   const yearCard = nets.length > 1
     ? h(
         'section',
@@ -246,6 +249,7 @@ function lookback(ctx) {
             ),
           ),
         ),
+        begun.length ? h('button', { class: 'row-link', onclick: () => accountSheet(ctx, begun) }, h('span', null, '途中から始まった口座'), h('span', { class: 'row-value' }, nets.some((n) => n.late) ? '確認する' : `${begun.length}件`, icon('chevron'))) : null,
       )
     : null;
 
@@ -265,6 +269,19 @@ function lookback(ctx) {
   followSwipe(root, { move: body, canGo: (dir) => !!years[at - dir], onCommit: move });
   if (ctx.clientId()) pullToRefresh(root, () => ctx.syncDrive());
   return root;
+}
+
+/** 途中から記録が始まった口座が、新しく作ったものかを選ぶ。 @param {Ctx} ctx @param {{account: string, since: string}[]} list */
+function accountSheet(ctx, list) {
+  const made = { ...(ctx.state.user.newAccounts ?? {}) };
+  sheet('途中から始まった口座', (close) => [
+    h('p', { class: 'hint' }, '新しく作った口座を選んでください。選ばない口座は、前の記録が抜けているものとして扱います。'),
+    h('ul', { class: 'ended-list' }, list.map((a) =>
+      h('li', null, h('label', null,
+        h('input', { type: 'checkbox', checked: made[a.account] === 'yes', onchange: (/** @type {Event} */ e) => { if (/** @type {HTMLInputElement} */ (e.currentTarget).checked) made[a.account] = 'yes'; else delete made[a.account]; } }),
+        h('span', { class: 'ended-name' }, a.account, h('small', null, `${monthLabel(a.since)}から`)))))),
+    h('div', { class: 'actions sheet-actions' }, h('button', { class: 'button primary', onclick: async () => { close(); await ctx.saveUser({ ...ctx.state.user, newAccounts: made }); } }, '決定')),
+  ]);
 }
 
 /** 固定費の変化の呼び名 @type {['started'|'raised'|'stopped', string][]} */
@@ -776,7 +793,7 @@ function more(ctx) {
       ['review', '要確認', 'alert', '対応付けできなかった明細', n ? String(n) : undefined],
       ['uncat', '未分類の整理', 'list', '取引先ごとにまとめて分類（直近3か月）', un ? String(un) : undefined],
       ['oneoff', '一度きりの入出金', 'gift', '今年の候補を確かめて印を付ける', one ? String(one) : undefined],
-      ['excluded', '集計から外した明細', 'repeat', '口座間の移動とカードへの支払い'],
+      ['excluded', '集計から外した明細', 'repeat', '口座間の移動・カードへの支払い・Amazonの請求'],
     ]),
     group('見る', [
       ['budget', '目標', 'target', '大分類・中分類ごとの月の目標金額'],
@@ -1110,7 +1127,7 @@ function excluded(ctx) {
   if (!ctx.state.files.length) return empty(ctx);
   const L = ctx.state.ledger;
   // 対は出金側の1行にまとめる
-  const all = L.transactions.filter((t) => t.auto && (t.auto.type === 'card' || t.amount < 0));
+  const all = L.transactions.filter((t) => t.auto && (t.auto.type !== 'self' || t.amount < 0));
   const years = [...new Set(all.map((t) => t.date.slice(0, 4)))].sort().reverse();
   const y = ctx.route().params.get('y') ?? '';
   const year = years.includes(y) ? y : years[0];
@@ -1120,6 +1137,7 @@ function excluded(ctx) {
     for (const id of [t.id, t.auto?.withId]) {
       if (!id) continue;
       if (keep) kindOverrides[id] = 'expense';
+      else if (t.auto?.type === 'amazon' && !t.auto.itemIds?.length) kindOverrides[id] = 'transfer'; // 本人が外すと決めたもの
       else delete kindOverrides[id];
     }
     return ctx.saveUser({ ...ctx.state.user, kindOverrides });
@@ -1127,17 +1145,20 @@ function excluded(ctx) {
   const list = (/** @type {Tx[]} */ ts) =>
     h('ul', { class: 'review-list' }, ts.map((t) => {
       const i = t.auto?.withId ? L.byId.get(t.auto.withId) : null;
+      const goods = (t.auto?.itemIds ?? []).map((id) => L.byId.get(id)).filter((x) => x && x.amount < 0);
+      const from = t.auto?.type === 'amazon' ? (goods[0] ? `商品：${itemName(goods[0])}${goods.length > 1 ? ` ほか${goods.length - 1}点` : ''}` : '自分で外した請求') : `${t.account}から支払い`;
       return h(
         'li',
         null,
         h('div', { class: 'review-head' }, h('span', null, `${t.date.slice(5).replace('-', '/')} ${t.description}`), h('span', { class: 'money' }, formatYen(-t.amount))),
-        h('div', { class: 'hint' }, i ? `${t.account} → ${i.account}（${i.date.slice(5).replace('-', '/')} ${i.description}）` : `${t.account}から支払い`),
+        h('div', { class: 'hint' }, i ? `${t.account} → ${i.account}（${i.date.slice(5).replace('-', '/')} ${i.description}）` : from),
         h('div', { class: 'actions left' }, h('button', { onclick: () => set(t, !!t.auto?.active) }, t.auto?.active ? '集計に戻す' : 'もう一度外す')),
       );
     }));
   const sum = (/** @type {Tx[]} */ ts) => formatYen(ts.reduce((s, t) => s - t.amount, 0));
   const self = rows.filter((t) => t.auto?.active && t.auto.type === 'self');
   const cards = rows.filter((t) => t.auto?.active && t.auto.type === 'card');
+  const amazon = rows.filter((t) => t.auto?.active && t.auto.type === 'amazon');
   const back = rows.filter((t) => !t.auto?.active);
   return h(
     'div',
@@ -1149,6 +1170,7 @@ function excluded(ctx) {
     ),
     self.length ? card(`口座間の移動（${self.length}件・${sum(self)}）`, h('p', { class: 'hint' }, `収入と支出の両方から外しています。金額が同じで日付が${SELF_WINDOW_DAYS}日以内、同じ名前が両方の明細に出るものです。`), list(self)) : null,
     cards.length ? card(`カードへの支払い（${cards.length}件・${sum(cards)}）`, h('p', { class: 'hint' }, '買い物はカードの明細で数えているため、二重にならないよう支出から外しています。'), list(cards)) : null,
+    amazon.length ? card(`Amazonの請求（${amazon.length}件・${sum(amazon)}）`, h('p', { class: 'hint' }, '買い物は商品ごとの明細で数えています。'), list(amazon)) : null,
     back.length ? card(`集計に戻した明細（${back.length}件）`, list(back)) : null,
   );
 }
@@ -1757,7 +1779,8 @@ function storeSheet(ctx, index, x, P) {
   sheet(x.name, (close) => [
     h('div', { class: 'pair three store-sum' }, h('div', null, h('small', null, '合計'), formatYen(x.total)), h('div', null, h('small', null, '回数'), `${x.count}回`), h('div', null, h('small', null, '1回あたり'), formatYen(Math.round(x.total / x.count)))),
     barChart({ title: `${x.name}の月ごとの支出`, width: 360, height: 160, labels: months.map((m) => `${Number(m.slice(5))}月`), series: [{ name: '支出', color: 'var(--now)', values: months.map((m) => Math.max(0, per.get(m) ?? 0)) }] }),
-    h('button', { class: 'row-link', onclick: () => storeCategory(ctx, x.name, every, close) }, h('span', null, '分類'), h('span', { class: 'row-value' }, h('span', { class: 'row-text' }, `${names[0]}${names.length > 1 ? ` ほか${names.length - 1}` : ''}`), icon('chevron'))),
+    // Amazon は商品ごとに分類が違うので、店としてまとめて変えない
+    every.some(isAmazonItem) ? null : h('button', { class: 'row-link', onclick: () => storeCategory(ctx, x.name, every, close) }, h('span', null, '分類'), h('span', { class: 'row-value' }, h('span', { class: 'row-text' }, `${names[0]}${names.length > 1 ? ` ほか${names.length - 1}` : ''}`), icon('chevron'))),
     txGroups(ctx, x.rows.slice(0, 100)),
     x.rows.length > 100 ? h('p', { class: 'hint' }, `ほか${x.rows.length - 100}件`) : null,
     h(
@@ -2122,6 +2145,7 @@ const REVIEW_TITLE = {
   'charge-unmatched': '銀行側の明細がない PayPay チャージ',
   'refund-unlinked': '元の支払いが見つからない返金',
   'unknown-content': '未対応の取引内容',
+  'amazon-charge': '二重かもしれないAmazonの請求',
 };
 
 /** @param {Ctx} ctx */
@@ -2152,7 +2176,8 @@ function review(ctx) {
           ? h('p', null, h('a', { href: '#/review' }, 'CSV 取り込み済みの月だけ表示'))
           : null,
     ),
-    [...groups.entries()].map(([type, items]) =>
+    groups.has('amazon-category') ? amazonTodo(ctx) : null,
+    [...groups.entries()].filter(([type]) => type !== 'amazon-category').map(([type, items]) =>
       card(
         `${REVIEW_TITLE[/** @type {keyof typeof REVIEW_TITLE} */ (type)]}（${items.length}件）`,
         h(
@@ -2161,6 +2186,7 @@ function review(ctx) {
           items.map((r) => {
             const t = /** @type {Tx} */ (L.byId.get(r.txId));
             if (!t) return null;
+            const near = L.byId.get(r.candidateId ?? '');
             /** @type {Node[]} */
             const actions = [];
             if (type === 'rtk-unmatched') {
@@ -2168,6 +2194,9 @@ function review(ctx) {
               actions.push(h('button', { onclick: () => editTx(ctx, t) }, 'カテゴリを付ける'));
               actions.push(h('button', { onclick: () => setKind(t.id, 'transfer') }, '振替として扱う'));
               actions.push(h('button', { onclick: () => setKind(t.id, 'expense') }, '支出のまま確定'));
+            } else if (type === 'amazon-charge') {
+              actions.push(h('button', { onclick: () => setKind(t.id, 'transfer') }, '二重なので外す'));
+              actions.push(h('button', { onclick: () => setKind(t.id, 'expense') }, '支出に残す'));
             } else if (type === 'charge-unmatched') {
               actions.push(h('button', { onclick: () => dismiss(r) }, '確認済みにする'));
             } else {
@@ -2178,12 +2207,50 @@ function review(ctx) {
               'li',
               null,
               h('div', { class: 'review-head' }, h('span', null, `${t.date} ${t.description}`), money(t.amount)),
-              h('div', { class: 'hint' }, r.message),
+              h('div', { class: 'hint' }, r.message + (near ? `：${near.date.slice(5).replace('-', '/')} ${itemName(near)} ${formatYen(-near.amount)}` : '')),
               t.kind === 'expense' ? h('div', { class: 'hint' }, `現在：支出（${t.category}／${t.subcategory}）`) : null,
               h('div', { class: 'actions left' }, actions),
             );
           }),
         ),
+      ),
+    ),
+  );
+}
+
+/** 商品名（販売元の表記を除く）。 @param {Tx} t */
+const itemName = (t) => t.merchant.replace(/ 販売: .*$/, '');
+
+/** 未分類のAmazonの商品を、商品名からの候補ごとにまとめて出す。押すまでは何も変えない。 @param {Ctx} ctx */
+function amazonTodo(ctx) {
+  /** @type {Map<string, {cat: import('../core/categorize.js').Cat | null, rows: Tx[]}>} */
+  const groups = new Map();
+  const todo = ctx.state.ledger.transactions.filter(amazonUncategorized);
+  for (const t of todo) {
+    const cat = amazonHint(t.merchant);
+    const key = cat ? `${cat.category}／${cat.subcategory}` : '';
+    const g = groups.get(key);
+    if (g) g.rows.push(t);
+    else groups.set(key, { cat, rows: [t] });
+  }
+  const list = [...groups.entries()].sort((a, b) => Number(!a[0]) - Number(!b[0]) || b[1].rows.length - a[1].rows.length);
+  /** @param {string} key @param {import('../core/categorize.js').Cat} cat @param {Tx[]} rows */
+  const applyAll = async (key, cat, rows) => {
+    let u = ctx.state.user;
+    for (const t of rows) u = withCategoryEdit(u, t, cat, 'merchant', learnKeyFor);
+    await ctx.saveUser(u);
+    toast(`${rows.length}件を ${key} にしました`);
+  };
+  return card(
+    `Amazonの未分類（${todo.length}件）`,
+    h('p', { class: 'hint' }, '商品名からの候補です。違うものは商品を押して直してから、まとめて決めてください。'),
+    list.map(([key, { cat, rows }]) =>
+      h(
+        'details',
+        { class: 'table-toggle' },
+        h('summary', null, `${key || '候補なし'}（${rows.length}件・${formatYen(-rows.reduce((s, t) => s + t.amount, 0))}）`),
+        h('ul', { class: 'review-list goods' }, rows.map((t) => h('li', null, h('button', { class: 'row-link', onclick: () => editTx(ctx, t) }, h('span', { class: 'row-text' }, itemName(t)), h('span', { class: 'row-value' }, formatYen(-t.amount), icon('chevron')))))),
+        cat ? h('div', { class: 'actions left' }, h('button', { class: 'primary', onclick: () => applyAll(key, cat, rows) }, `${rows.length}件をこの分類にする`)) : null,
       ),
     ),
   );

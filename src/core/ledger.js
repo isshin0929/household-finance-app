@@ -5,6 +5,7 @@
  */
 import { cardPayments, selfTransferPairs } from './transfers.js';
 import { parseFile, splitPaymentMethod } from './parse.js';
+import { amazonUncategorized, matchAmazon } from './amazon.js';
 import { POINT_CAT, TRANSFER_CAT, UNCATEGORIZED, dictKeysFor, learnKeyFor, lookupDict, ruleCategory } from './categorize.js';
 import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
 
@@ -29,6 +30,7 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  * @property {Record<string, 'transfer'|'expense'>} kindOverrides  明細ID → 種別の手動指定（要確認の解消。expense は「振替にせず集計に残す」）
  * @property {Record<string, string>} memos                       明細ID → メモ
  * @property {Record<string, 'include'|'exclude'>} [fixedOverrides]  固定費の手動指定（取引先キー → 含める／外す）
+ * @property {Record<string, 'yes'>} [newAccounts]  口座名 → 途中で新しく作った口座（それより前の記録は抜けていない）
  * @property {Record<string, 'yes'>} [endedCosts]  明細ID → もう払わない支出（黒字ペースの計算だけで除く）
  * @property {Record<string, 'yes'|'no'>} [oneOffs]  明細ID → 一度きり（yes）／ふだんの収支（no＝候補から外す）
  * @property {Record<string, string>} [storeAliases]  お店ランキングでまとめる指定（店のキー → まとめ先のキー）
@@ -46,7 +48,7 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  * @property {string} account
  * @property {string} category
  * @property {string} subcategory
- * @property {{type: 'self'|'card', withId?: string, active: boolean}} [auto]  自動で収支から外す判定（active が false なら本人が集計に戻した）
+ * @property {{type: 'self'|'card'|'amazon', withId?: string, itemIds?: string[], active: boolean}} [auto]  自動で収支から外す判定（active が false なら本人が集計に戻した）
  * @property {boolean} [oneOff]  一度きりの入出金（手動の印）
  * @property {'mf'|'dict'|'rule'|'override'|'linked'|'system'|'none'} categorySource
  * @property {TxKind} kind
@@ -60,9 +62,10 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  * @property {any} raw
  *
  * @typedef {object} ReviewItem
- * @property {'rtk-unmatched'|'charge-unmatched'|'refund-unlinked'|'unknown-content'} type
- * @property {string} txId
+ * @property {'rtk-unmatched'|'charge-unmatched'|'refund-unlinked'|'unknown-content'|'amazon-charge'|'amazon-category'} type
+ * @property {string} txId  amazon-category は全件で1つなので空文字
  * @property {string} message
+ * @property {string} [candidateId]  対応していそうな明細
  * @property {boolean} [covered]  対応する相手側データの期間内か
  *
  * @typedef {object} CardRecon PayPayカード引き落としの照合
@@ -91,6 +94,7 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  * @property {CardRecon[]} cardRecon
  * @property {LogEntry[]} log
  * @property {{mf: {from: string, to: string}|null, paypayMonths: Set<string>}} coverage
+ * @property {Set<string>} newAccounts  本人が「新しく作った」と答えた口座
  * @property {{file: StoredFile, kind: string, count: number, error?: string}[]} files
  */
 
@@ -103,7 +107,7 @@ export const REFUND_WINDOW_DAYS = 120;
 
 /** @returns {UserState} */
 export function emptyUserState() {
-  return { dict: {}, overrides: {}, links: [], kindOverrides: {}, memos: {}, fixedOverrides: {}, oneOffs: {}, endedCosts: {}, storeAliases: {} };
+  return { dict: {}, overrides: {}, links: [], kindOverrides: {}, memos: {}, fixedOverrides: {}, oneOffs: {}, endedCosts: {}, newAccounts: {}, storeAliases: {} };
 }
 
 /**
@@ -526,6 +530,22 @@ export function buildLedger(storedFiles, user) {
     if (active) toTransfer(tx, `${account}への支払い（買い物は${account}の明細で計上）`);
   }
 
+  // ---- Amazon の請求（商品明細があるものは、買い物が二重にならないよう収支から外す） ----
+  const amazon = matchAmazon(txs);
+  for (const t of txs) {
+    const m = amazon.matched.get(t.id);
+    if (!m && !amazon.unsure.has(t.id)) continue;
+    const forced = u.kindOverrides[t.id];
+    if (!m && !forced) {
+      const c = byId.get(amazon.unsure.get(t.id) ?? '');
+      reviews.push({ type: 'amazon-charge', txId: t.id, candidateId: c?.id, message: c ? '金額が近い商品明細があります' : '近い商品明細が見つかりません' });
+      continue;
+    }
+    const active = forced !== 'expense';
+    t.auto = { type: 'amazon', itemIds: m?.itemIds ?? [], active };
+    if (active) toTransfer(t, 'Amazonの請求（買い物は商品明細で計上）');
+  }
+
   // ---- 未知の取引内容 ----
   for (const t of ppTxs) {
     if (t.note?.startsWith('未対応の取引内容')) reviews.push({ type: 'unknown-content', txId: t.id, message: t.note });
@@ -548,6 +568,8 @@ export function buildLedger(storedFiles, user) {
       }
     }
   }
+  const amazonTodo = txs.filter(amazonUncategorized).length;
+  if (amazonTodo) reviews.push({ type: 'amazon-category', txId: '', message: `分類していないAmazonの商品が${amazonTodo}件あります` });
   for (const t of txs) if (u.memos[t.id]) t.memo = u.memos[t.id];
   for (const t of txs) if (u.oneOffs?.[t.id] === 'yes') t.oneOff = true;
 
@@ -563,6 +585,7 @@ export function buildLedger(storedFiles, user) {
     cardRecon: cardRecon.sort((a, b) => (a.debitDate < b.debitDate ? 1 : -1)),
     log,
     coverage: { mf: mfFrom ? { from: mfFrom, to: fetchedTo } : null, paypayMonths },
+    newAccounts: new Set(Object.keys(u.newAccounts ?? {})),
     files: fileInfo,
   };
 }

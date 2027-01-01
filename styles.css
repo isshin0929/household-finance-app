@@ -833,6 +833,10 @@ button.row-link { width: 100%; padding: 4px 0 0; border: 0; border-top: 1px soli
 .row-value { min-width: 0; }
 .row-text { overflow: hidden; text-overflow: ellipsis; }
 .row-value .icon { flex: none; }
+.goods > li { padding: 0; }
+.goods button.row-link { margin: 0; padding: 8px 0; border: 0; }
+.goods .row-text { min-width: 0; overflow-wrap: anywhere; }
+.goods .row-value { flex: none; }
 .pace .big-number small:first-child { margin: 0 6px 0 0; }
 .pace-bar { height: 12px; margin-top: 12px; border-radius: 6px; background: var(--surface-2); overflow: hidden; }
 .pace-bar i { display: block; height: 100%; border-radius: 6px; background: var(--now); }

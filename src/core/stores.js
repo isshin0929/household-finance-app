@@ -4,6 +4,7 @@
  * PayPay とカードで店名の書き方が違うため、書き方の揺れを吸収し、残りは本人がまとめた指定（storeAliases）を使う。
  */
 import { expenseOf, fixedCostPlan, fixedKeyOf } from './analytics.js';
+import { isAmazonItem } from './amazon.js';
 import { chainName, monthOf } from './util.js';
 
 /** @typedef {import('./ledger.js').Tx} Tx */
@@ -62,7 +63,8 @@ export function storeIndex(txs, aliases = {}) {
       x.paypay ||= t.source === 'paypay';
       continue;
     }
-    const label = storeLabel(t.merchant, t.source === 'paypay');
+    // Amazon の商品明細は取引先が商品名なので、1つの店にまとめる
+    const label = isAmazonItem(t) ? 'Amazon.co.jp' : storeLabel(t.merchant, t.source === 'paypay');
     byMerchant.set(t.merchant, { label, key: storeKey(label), paypay: t.source === 'paypay', n: 1 });
   }
   // カードの明細は「店名＋支店名」がつながって書かれるので、PayPay の店名で始まるものは同じ店とみなす

@@ -217,10 +217,11 @@ export function seasonHeadline(s) {
 }
 
 /**
- * その年の途中以降に記録が始まった口座（出入りの大きいものだけ）。新しく作った口座か、連携が遅かっただけかは区別できない。
- * @param {Tx[]} txs @param {string} year @returns {{account: string, since: string}[]}
+ * その年の途中以降に記録が始まった口座（出入りの大きいものだけ）。
+ * 新しく作った口座か、連携が遅かっただけかは区別できないので、本人が新しく作ったと答えた口座（known）は除く。
+ * @param {Tx[]} txs @param {string} year @param {Set<string>} [known] @returns {{account: string, since: string}[]}
  */
-export function lateAccounts(txs, year) {
+export function lateAccounts(txs, year, known = new Set()) {
   /** @type {Map<string, {first: string, flow: Map<string, number>}>} */
   const m = new Map();
   for (const t of txs) {
@@ -232,7 +233,7 @@ export function lateAccounts(txs, year) {
     a.flow.set(d.slice(0, 4), (a.flow.get(d.slice(0, 4)) ?? 0) + incomeOf(t) + expenseOf(t));
     m.set(t.account, a);
   }
-  return [...m].filter(([, a]) => a.first >= year + LATE_AFTER && Math.max(...a.flow.values()) >= ACCOUNT_MIN).map(([account, a]) => ({ account, since: monthOf(a.first) })).sort((a, b) => (a.since < b.since ? -1 : 1));
+  return [...m].filter(([name, a]) => !known.has(name) && a.first >= year + LATE_AFTER && Math.max(...a.flow.values()) >= ACCOUNT_MIN).map(([account, a]) => ({ account, since: monthOf(a.first) })).sort((a, b) => (a.since < b.since ? -1 : 1));
 }
 
 /**
@@ -253,7 +254,7 @@ export function yearSummary(L, txs, year) {
   const prevYear = String(Number(year) - 1);
   const hasPrev = txs.some((t) => t.date.startsWith(prevYear));
   // 去年の時点で記録がなかった口座が今年はあると、良くなったように見えてしまう
-  const late = lateAccounts(txs, prevYear).filter((a) => a.since <= `${year}-${pad(cur.months)}`);
+  const late = lateAccounts(txs, prevYear, L.newAccounts).filter((a) => a.since <= `${year}-${pad(cur.months)}`);
   const man = (/** @type {number} */ v) => `${(Math.abs(v) / 10000).toFixed(1)}万円`;
   const left = 12 - cur.months;
   const goal =
@@ -311,7 +312,7 @@ export function comparePeriod(L, txs, scale, key, mode) {
   const none = (/** @type {'partial'|'none'} */ reason) => ({ reason, last, than: '', now: 0, prev: 0, late: /** @type {{account: string, since: string}[]} */ ([]), diffs: /** @type {Map<string, number|null>} */ (new Map()), blind: /** @type {string[]} */ ([]), cycles: /** @type {Map<string, {paid: boolean, month: string}>} */ (new Map()) });
   if (!last || cur.from > lastDay(last)) return none('partial');
   if (old.from < monthOf(L.coverage.mf?.from ?? txs[txs.length - 1].date) + '-01') return none('none');
-  const late = lateAccounts(txs, old.from.slice(0, 4)).filter((a) => a.since > old.from.slice(0, 7) && a.since <= cur.to.slice(0, 7));
+  const late = lateAccounts(txs, old.from.slice(0, 4), L.newAccounts).filter((a) => a.since > old.from.slice(0, 7) && a.since <= cur.to.slice(0, 7));
   const names = new Set(late.map((a) => a.account));
   const value = mode === 'expense' ? expenseOf : incomeOf;
   /** 分類（大分類、大分類::中分類）ごとの [今, 前] @type {Map<string, [number, number]>} */
@@ -398,7 +399,7 @@ export function blackPace(L, txs, ended = {}) {
     const cur = span(target, 1, months);
     same = net(list, cur) + net(list, span(prev, months + 1, 12));
     // 途中から記録が始まった口座は、良くなったように見えるので伸びの計算から除く
-    const names = new Set(lateAccounts(txs, prev).map((a) => a.account));
+    const names = new Set(lateAccounts(txs, prev, L.newAccounts).map((a) => a.account));
     const old = list.filter((t) => t.source !== 'mf' || !names.has(t.account));
     const gain = (net(old, cur) - net(old, span(prev, 1, months))) / months;
     // 1〜2か月分だけで1年を見通すとぶれるので、3か月分そろってから伸びを延ばす

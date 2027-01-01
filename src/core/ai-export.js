@@ -78,7 +78,7 @@ export function aiReport(L, o) {
     table(['大分類', '中分類', ...years.map(partMark)], [...subs[kind]].map(([k, m]) => ({ k, m, s: [...m.values()].reduce((a, b) => a + b, 0) })).sort((a, b) => b.s - a.s).map(({ k, m }) => [.../** @type {string[]} */ (JSON.parse(k)), ...years.map((y) => m.get(y) ?? 0)]));
 
   // 途中から記録が始まった口座（名前は出さない）
-  const lateNotes = years.map((y) => ({ y, late: lateAccounts(all, y).filter((a) => a.since.startsWith(y)) })).filter((x) => x.late.length);
+  const lateNotes = years.map((y) => ({ y, late: lateAccounts(all, y, L.newAccounts).filter((a) => a.since.startsWith(y)) })).filter((x) => x.late.length);
 
   /** 月ごとの最後の残高 @type {Map<string, ReturnType<typeof assetSeries>[number]>} */
   const assets = new Map();
