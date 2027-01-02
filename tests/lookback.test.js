@@ -30,15 +30,15 @@ function sample({ late = false, oneOff = false } = {}) {
   return L;
 }
 
-test('ふりかえり：途中の月を除き、内訳のない年とは食費を比べず、電気は比べる', () => {
+test('ふりかえり：途中の月を除き、内訳のない年とは外食を比べず、食料品と電気は比べる', () => {
   const L = sample();
   assert.equal(B.lastFullMonth(L), '2030-11');
   assert.deepEqual(B.lookbackYears(L), ['2030', '2029', '2028']);
   assert.equal(B.monthsIn(L, '2029'), 12);
   const c = B.monthlyCosts(L, L.transactions, '2030');
-  assert.deepEqual(c.map((x) => [x.key, Math.round(x.now), x.prev && Math.round(x.prev), x.reason]), [['food', 24000, null, 'paypay'], ['power', 12000, 10000, '']]);
+  assert.deepEqual(c.map((x) => [x.key, Math.round(x.now), x.prev && Math.round(x.prev), x.reason]), [['food', 20000, 20000, ''], ['eatout', 4000, null, 'paypay'], ['power', 12000, 10000, '']]);
   assert.equal(B.costHeadline(c), '電気代が月2,000円増えた');
-  assert.equal(B.costHeadline(c.filter((x) => x.key === 'food')), '去年とは比べられません');
+  assert.equal(B.costHeadline(c.filter((x) => x.key === 'eatout')), '去年とは比べられません');
 });
 
 test('ふりかえり：同じ季節の比較は途中の季節を見出しに使わず、内訳のない季節は出さない', () => {
@@ -48,10 +48,10 @@ test('ふりかえり：同じ季節の比較は途中の季節を見出しに�
   assert.deepEqual(p.values[2], [{ value: 36000, partial: false }, { value: 36000, partial: false }, { value: 36000, partial: false }, { value: 24000, partial: true }]);
   assert.equal(p.hidden, false);
   assert.equal(B.seasonHeadline(p), '電気代は、どの季節も去年より高い');
-  const f = B.seasonCosts(L, L.transactions, '2030', 'food');
+  const f = B.seasonCosts(L, L.transactions, '2030', 'eatout');
   assert.deepEqual(f.values[1], [null, null, null, null]);
   assert.equal(f.hidden, true);
-  assert.equal(B.seasonHeadline(f), '食費は、まだ去年と比べられない');
+  assert.equal(B.seasonHeadline(f), '外食は、まだ去年と比べられない');
 });
 
 test('ふりかえり：黒字までの額、去年の同じ時期との差、途中から始まった口座の注意', () => {
@@ -105,11 +105,14 @@ test('ふりかえり：季節の棒の内訳は、棒の合計と一致し、�
   assert.deepEqual(d.months.map((x) => x.values), [[10000, 10000, 12000], [10000, 10000, 12000], [10000, 10000, null]]);
   assert.deepEqual([d.category, d.subcategory, d.range], ['水道・光熱費', '電気代', { from: '2030-10-01', to: '2030-11-30' }]);
   // 内訳のない年は出さず、中分類ごとの合計も棒と合う
-  const F = B.seasonCosts(L, L.transactions, '2030', 'food');
+  const F = B.seasonCosts(L, L.transactions, '2030', 'eatout');
   const f = B.seasonDetail(L, L.transactions, F, 0);
-  assert.deepEqual([f.years, f.totals], [['2030'], [72000]]);
-  assert.deepEqual(f.subs.map((x) => [x.name, x.values[0]]), [['食料品', 60000], ['外食', 12000]]);
-  assert.equal(f.subcategory, '');
+  assert.deepEqual([f.years, f.totals], [['2030'], [12000]]);
+  assert.deepEqual(f.subs.map((x) => [x.name, x.values[0]]), [['外食', 12000]]);
+  assert.equal(f.subcategory, '外食');
+  // 食料品などは、外食だけを除いた食費
+  const g = B.seasonDetail(L, L.transactions, B.seasonCosts(L, L.transactions, '2030', 'food'), 0);
+  assert.deepEqual([g.years, g.totals, g.subs.map((x) => x.name)], [['2028', '2029', '2030'], [60000, 60000, 60000], ['食料品']]);
 });
 
 /** 月の収支を決めて作る帳簿（すべて架空）。 @param {Record<string, number>} nets  YYYY-MM → 収支 */
@@ -210,4 +213,10 @@ test('途中から始まった口座：新しく作ったと答えた口座は�
   assert.equal(B.yearSummary(L, L.transactions, '2030').versus, '去年の同じ時期より4.4万円良い結果です。');
   const s = B.yearSummary(M, M.transactions, '2030');
   assert.deepEqual([s.versus, s.late], ['去年の同じ時期より20.9万円良い結果です。', []]);
+});
+
+test('ふりかえり：食費は「食料品など」と「外食（カフェを含む）」に分け、合計は食費と一致する', () => {
+  const t = (subcategory) => ({ category: '食費', subcategory });
+  const hit = (s) => B.COSTS.filter((c) => c.match(t(s))).map((c) => c.key);
+  assert.deepEqual(['食料品', '外食', 'カフェ', 'その他食費', ''].map(hit), [['food'], ['eatout'], ['eatout'], ['food'], ['food']]);
 });

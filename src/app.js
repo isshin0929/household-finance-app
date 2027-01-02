@@ -316,9 +316,9 @@ function signOutDrive() {
   render();
 }
 
-/** 下部タブ。ふりかえりが最初の画面。固定費は収支、口座は資産、カレンダーとお店は入出金の中で切り替える。 */
+/** 下部タブ。ホームが最初の画面で、中で「これから」と「ふりかえり」を切り替える。固定費は収支、口座は資産、カレンダーとお店は入出金の中で切り替える。 */
 const TABS = /** @type {const} */ ([
-  ['', 'ふりかえり', 'history'],
+  ['', 'ホーム', 'home'],
   ['spend', '収支', 'pie'],
   ['tx', '入出金', 'list'],
   ['assets', '資産', 'trend'],
@@ -328,7 +328,7 @@ const TABS = /** @type {const} */ ([
 const MENU_PAGES = ['budget', 'review', 'data', 'uncat', 'oneoff', 'excluded', 'ai', 'plan', 'goal'];
 /** 画面の見出し */
 const TITLES = /** @type {Record<string, string>} */ ({
-  '': 'ふりかえり', spend: '収支', tx: '入出金', accounts: '資産', assets: '資産', more: 'メニュー',
+  '': 'ホーム', spend: '収支', tx: '入出金', accounts: '資産', assets: '資産', more: 'メニュー',
   stores: '入出金', paypay: '入出金', calendar: '入出金', budget: '費目ごとの目標', goal: '黒字の目標', fixed: '収支', review: '要確認', data: 'データ', uncat: '未分類の整理', oneoff: '一度きりの入出金', excluded: '集計から外した明細', ai: 'AI用のデータ', plan: '大きな支払いの予定',
 });
 

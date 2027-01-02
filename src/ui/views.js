@@ -129,7 +129,7 @@ const assetPages = (ctx, cur, children) => swipePages(ctx, '資産の表示', [[
 /** @param {Ctx} ctx @param {0|1|2} cur @param {import('./dom.js').Child[]} children @param {import('./dom.js').Child} [head] */
 const txPages = (ctx, cur, children, head) => swipePages(ctx, '入出金の表示', [['明細', 'tx'], ['カレンダー', 'calendar'], ['お店', 'stores']], cur, children, head);
 
-// ======================= ふりかえり =======================
+// ======================= ホーム（これから・ふりかえり） =======================
 /** 万円（小数1桁）。 @param {number} v */
 const man = (v) => (Math.abs(v) / 10000).toFixed(1);
 /** @param {number} v */
@@ -145,9 +145,18 @@ function lookback(ctx) {
   const L = ctx.state.ledger;
   const txs = (ctx.state.settings.basis ?? 'use') === 'cash' ? cashBasis(L.transactions) : L.transactions;
   const years = LB.lookbackYears(L);
-  if (!years.length) return card('ふりかえり', h('p', null, 'まだ1か月分の明細がそろっていません。月の終わりまで取り込むと表示されます。'));
+  if (!years.length) return card('', h('p', null, 'まだ1か月分の明細がそろっていません。月の終わりまで取り込むと表示されます。'));
   const { params } = ctx.route();
   const y = params.get('y') ?? '';
+  const pace = LB.blackPace(L, txs, ctx.state.user.endedCosts, ctx.state.user);
+  const past = !pace || params.get('v') === 'past';
+  const tabs = pace ? subTabs('ホームの表示', [['これから', !past, () => ctx.go('', {})], ['ふりかえり', past, () => ctx.go('', { v: 'past' })]]) : null;
+  if (pace && !past) {
+    const G = ctx.state.user.surplusGoals?.[pace.target] != null && Object.keys(ctx.state.budgets).length ? goalPlan(L, txs, ctx.state.user, ctx.state.budgets) : null;
+    const page = h('div', { class: 'stack lookback' }, tabs, saveNotice(ctx), renewalNotice(ctx), paceCard(pace, G ? savedNet(G) : null), planCard(ctx, txs));
+    if (ctx.clientId()) pullToRefresh(page, () => ctx.syncDrive());
+    return page;
+  }
   const year = years.includes(y) ? y : years[0];
   const c = params.get('c') ?? '';
   if (LB.COSTS.some((x) => x.key === c)) seasonKey = c;
@@ -159,17 +168,14 @@ function lookback(ctx) {
   // 1. 収支
   const S = LB.yearSummary(L, txs, year);
   const cands = S.oneOffs ? 0 : oneOffCandidates(txs, ctx.state.user.oneOffs ?? {}).filter((t) => t.date.startsWith(year)).length;
-  // 今年を見ているときだけ、黒字までのペースと固定費の変化を出す
-  const pace = year === years[0] ? LB.blackPace(L, txs, ctx.state.user.endedCosts, ctx.state.user) : null;
-  const G = pace && ctx.state.user.surplusGoals?.[pace.target] != null && Object.keys(ctx.state.budgets).length ? goalPlan(L, txs, ctx.state.user, ctx.state.budgets) : null;
-  const goalNet = G ? savedNet(G) : null;
+  // 今年を見ているときだけ、固定費の変化を出す
   const news = year === years[0] ? LB.fixedChanges(L, ctx.state.user.fixedOverrides) : [];
   const netCard = h(
     'section',
     { class: 'card' },
     h('p', { class: 'kicker' }, `${thisYear}の収支${until ? `（${until}）` : ''}`),
     h('p', { class: 'big-number' }, signedMan(S.net), h('small', null, '万円')),
-    h('p', { class: 'lead' }, pace ? null : S.goal, S.versus),
+    h('p', { class: 'lead' }, pace && year === years[0] ? null : S.goal, S.versus),
     S.late.length ? h('p', { class: 'hint' }, `${lastYear}の記録がない${S.late.map((a) => a.account).join('、')}は、除いて比べています。`) : null,
     S.oneOffs || cands
       ? h('a', { class: 'row-link', href: `#/oneoff?y=${year}` }, h('span', null, S.oneOffs ? `一度きりの${S.oneOffs}件を除いた額` : `一度きりかもしれない入出金が${cands}件`), h('span', { class: 'row-value' }, S.oneOffs ? `そのままなら ${signedMan(S.raw)}` : '確認する', icon('chevron')))
@@ -198,7 +204,7 @@ function lookback(ctx) {
     );
   };
   const pick = (/** @type {string} */ key, /** @type {boolean} */ jump) => {
-    ctx.go('', { y: year, c: key });
+    ctx.go('', { v: 'past', y: year, c: key });
     // 費目を押したときは、季節の比較まで送る（描き直しのあとで）
     if (jump) window.setTimeout(() => document.getElementById('season')?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }), 60);
   };
@@ -267,14 +273,15 @@ function lookback(ctx) {
   const at = years.indexOf(year); // 新しい順
   const move = (/** @type {-1|1} */ dir) => {
     setEnter(dir);
-    ctx.go('', { y: years[at - dir] });
+    ctx.go('', { v: 'past', y: years[at - dir] });
   };
-  const body = h('div', { class: 'stack lookback swipe-body' }, year === years[0] ? renewalNotice(ctx) : null, netCard, pace ? paceCard(pace, goalNet) : null, pace ? planCard(ctx, txs) : null, costCard, seasonCard, yearCard);
+  const body = h('div', { class: 'stack lookback swipe-body' }, netCard, costCard, seasonCard, yearCard);
   const root = h(
     'div',
     { class: 'stack lookback' },
-    h('div', { class: 'period sticky' }, periodNav({ label: `${year}年`, prev: !!years[at + 1], next: !!years[at - 1], move, pick: () => periodSheet('year', years[years.length - 1], years[0], year, (_, k) => ctx.go('', { y: k })) })),
-    saveNotice(ctx),
+    tabs,
+    h('div', { class: 'period sticky' }, periodNav({ label: `${year}年`, prev: !!years[at + 1], next: !!years[at - 1], move, pick: () => periodSheet('year', years[years.length - 1], years[0], year, (_, k) => ctx.go('', { v: 'past', y: k })) })),
+    pace ? null : saveNotice(ctx),
     body,
   );
   followSwipe(root, { move: body, canGo: (dir) => !!years[at - dir], onCommit: move });
@@ -567,6 +574,8 @@ function seasonSheet(ctx, txs, Z, i) {
   const D = LB.seasonDetail(ctx.state.ledger, txs, Z, i);
   if (!D.years.length) return;
   const newest = D.years[D.years.length - 1];
+  // 食料品などと外食は、分類だけでは絞れないので、いちばん多い中分類の明細を開く
+  const sub = D.subcategory || (D.category === '食費' ? D.subs[0]?.name : '');
   const table = (/** @type {string} */ title, /** @type {{name: string, values: (number|null)[]}[]} */ rows) =>
     h(
       'table',
@@ -579,7 +588,7 @@ function seasonSheet(ctx, txs, Z, i) {
     D.subs.length > 1 ? table('内訳', D.subs) : null,
     D.stores.length > 1 ? table('店・支払先', D.stores) : null,
     D.category
-      ? h('div', { class: 'actions sheet-actions' }, h('a', { class: 'button primary', href: `#/tx?${new URLSearchParams({ from: D.range.from, to: D.range.to, category: D.category, ...(D.subcategory ? { subcategory: D.subcategory } : {}), kind: 'expense', ...((ctx.state.settings.basis ?? 'use') === 'cash' ? { source: 'mf' } : {}) })}`, onclick: () => close() }, `${newest}年の明細を見る`))
+      ? h('div', { class: 'actions sheet-actions' }, h('a', { class: 'button primary', href: `#/tx?${new URLSearchParams({ from: D.range.from, to: D.range.to, category: D.category, ...(sub ? { subcategory: sub } : {}), kind: 'expense', ...((ctx.state.settings.basis ?? 'use') === 'cash' ? { source: 'mf' } : {}) })}`, onclick: () => close() }, `${newest}年の${sub && !D.subcategory ? `${sub}の` : ''}明細を見る`))
       : null,
   ]);
 }

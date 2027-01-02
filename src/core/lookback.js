@@ -13,9 +13,12 @@ import { addMonths, chainName, monthOf } from './util.js';
 /** @typedef {import('./ledger.js').Tx} Tx */
 /** @typedef {import('./ledger.js').Ledger} Ledger */
 
+/** 食費のうち、外食として数える中分類 */
+const EATOUT = ['外食', 'カフェ'];
 /** 毎月かかる費用として見る費目 @type {{key: string, label: string, noun: string, match: (t: Tx) => boolean}[]} */
 export const COSTS = [
-  { key: 'food', label: '食費', noun: '食費', match: (t) => t.category === '食費' },
+  { key: 'food', label: '食料品など', noun: '食料品など', match: (t) => t.category === '食費' && !EATOUT.includes(t.subcategory) },
+  { key: 'eatout', label: '外食', noun: '外食', match: (t) => t.category === '食費' && EATOUT.includes(t.subcategory) },
   { key: 'daily', label: '日用品', noun: '日用品', match: (t) => t.category === '日用品' },
   { key: 'power', label: '電気', noun: '電気代', match: (t) => t.subcategory === '電気代' },
   { key: 'gas', label: 'ガス', noun: 'ガス代', match: (t) => t.subcategory === 'ガス・灯油代' },
