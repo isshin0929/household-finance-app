@@ -5,7 +5,7 @@ import { fixedKeyOf } from '../src/core/analytics.js';
 import { buildLedger, emptyUserState } from '../src/core/ledger.js';
 import { blackPace } from '../src/core/lookback.js';
 import { planReserve } from '../src/core/plans.js';
-import { loanLeft, loanRelief, subCandidates, subKey, subStatus, subTotals } from '../src/core/subs.js';
+import { loanLeft, loanRelief, subCandidates, subFrom, subKey, subOf, subStatus, subTotals } from '../src/core/subs.js';
 import { diffSettings, pickSettings } from '../src/core/settings-sync.js';
 
 const p2 = (n) => String(n).padStart(2, '0');
@@ -57,6 +57,22 @@ test('ローン：残りの回数と合計、軽くなる時期、黒字の目�
   const L = buildLedger([{ id: 'a', name: 'mf.json', text: JSON.stringify({ currency: 'JPY', transactions: [...rows, tx('2030-12-31', 1, '雑費', '端数')] }), importedAt: '2031-01-01T00:00:00Z', seq: 0 }], emptyUserState());
   const p = blackPace(L, L.transactions, {}, u);
   assert.deepEqual([p.target, p.shift, p.loanShift], ['2031', 96000, 96000]); // 7〜12月の16,000円
+});
+
+test('明細からサブスクの下書きを作る：月払いと年払い、登録済みの見分け', () => {
+  const t = book([
+    ...months([2030, 1], 3).map((m) => tx(`${m}-10`, 980, '映画・音楽・ゲーム', 'マスター国内利用 MZZ みほん動画')),
+    tx('2029-04-03', 10000, '情報サービス', 'みほん管理'), tx('2030-04-03', 12500, '情報サービス', 'みほん管理'), tx('2030-05-05', 700, '雑費', 'はじめての店'),
+  ]);
+  const at = (d) => t.find((x) => x.date === d);
+  const a = subFrom(at('2030-03-10'), t);
+  assert.deepEqual([a.name, a.amount, a.cycle], ['みほん動画', 980, 'month']);
+  const b = subFrom(at('2030-04-03'), t);
+  assert.deepEqual([b.amount, b.cycle, b.month], [12500, 'year', '04']);
+  assert.equal(subFrom(at('2030-05-05'), t).cycle, 'month');
+  const u = { subs: { x: { ...a, name: '動画' } } };
+  assert.equal(subOf(u, at('2030-01-10'))[0], 'x');
+  assert.equal(subOf(u, at('2030-04-03')), null);
 });
 
 test('サブスクとローンは設定と一緒に保存される', () => {

@@ -14,7 +14,7 @@ import { toCsv } from '../core/csv.js';
 import { aiPeriod, aiReport } from '../core/ai-export.js';
 import * as LB from '../core/lookback.js';
 import { houseOf, housePeak, reviewMonths, simulateHouse } from '../core/house.js';
-import { loanLeft, loanList, loanRelief, subCandidates, subKey, subStatus, subTotals } from '../core/subs.js';
+import { loanLeft, loanList, loanRelief, subCandidates, subFrom, subKey, subOf, subStatus, subTotals } from '../core/subs.js';
 import { planList, planMonths, planReserve } from '../core/plans.js';
 import { storeGenre, storeIndex, storeKey, storeRanking, storeTx } from '../core/stores.js';
 import { SELF_WINDOW_DAYS } from '../core/transfers.js';
@@ -1196,32 +1196,31 @@ function editTx(ctx, t) {
     const oneOffChk = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: !!t.oneOff }));
     const editable = t.kind !== 'transfer' && t.kind !== 'point';
     const linked = t.linkedId ? ctx.state.ledger.byId.get(t.linkedId) : null;
+    const sub = t.kind === 'expense' && expenseOf(t) > 0 ? subOf(ctx.state.user, t) : null;
+    const save = async () => {
+      let u = ctx.state.user;
+      if (editable && (catSel.value !== t.category || subSel.value !== t.subcategory || scopeRow.checked)) {
+        u = withCategoryEdit(u, t, { category: catSel.value, subcategory: subSel.value }, scopeRow.checked ? 'row' : 'merchant', learnKeyFor);
+      }
+      if (t.kind === 'expense' && fixedChk.checked !== isFixed) {
+        const fo = { ...(u.fixedOverrides ?? {}) };
+        if (fixedChk.checked) {
+          if (autoFixed) delete fo[fKey];
+          else fo[fKey] = 'include';
+        } else if (autoFixed) fo[fKey] = 'exclude';
+        else delete fo[fKey];
+        u = { ...u, fixedOverrides: fo };
+      }
+      if (oneOffChk.checked !== !!t.oneOff) u = withOneOff(u, t.id, oneOffChk.checked ? 'yes' : 'no');
+      const memos = { ...u.memos };
+      if (memo.value.trim()) memos[t.id] = memo.value.trim();
+      else delete memos[t.id];
+      close();
+      await ctx.saveUser({ ...u, memos });
+    };
     return h(
       'form',
-      {
-        onsubmit: async (/** @type {Event} */ e) => {
-          e.preventDefault();
-          let u = ctx.state.user;
-          if (editable && (catSel.value !== t.category || subSel.value !== t.subcategory || scopeRow.checked)) {
-            u = withCategoryEdit(u, t, { category: catSel.value, subcategory: subSel.value }, scopeRow.checked ? 'row' : 'merchant', learnKeyFor);
-          }
-          if (t.kind === 'expense' && fixedChk.checked !== isFixed) {
-            const fo = { ...(u.fixedOverrides ?? {}) };
-            if (fixedChk.checked) {
-              if (autoFixed) delete fo[fKey];
-              else fo[fKey] = 'include';
-            } else if (autoFixed) fo[fKey] = 'exclude';
-            else delete fo[fKey];
-            u = { ...u, fixedOverrides: fo };
-          }
-          if (oneOffChk.checked !== !!t.oneOff) u = withOneOff(u, t.id, oneOffChk.checked ? 'yes' : 'no');
-          const memos = { ...u.memos };
-          if (memo.value.trim()) memos[t.id] = memo.value.trim();
-          else delete memos[t.id];
-          close();
-          await ctx.saveUser({ ...u, memos });
-        },
-      },
+      { onsubmit: (/** @type {Event} */ e) => { e.preventDefault(); return save(); } },
       h(
         'dl',
         { class: 'detail' },
@@ -1253,6 +1252,10 @@ function editTx(ctx, t) {
           )
         : null,
       editable ? h('label', { class: 'radio' }, oneOffChk, '一度きりの入出金（「一度きりを除く収支」に含めない）') : null,
+      // 書きかけの変更を失わないよう、保存してから登録の画面を開く
+      t.kind === 'expense' && expenseOf(t) > 0
+        ? h('button', { type: 'button', class: 'sub-add', onclick: async () => { await save(); if (sub) subSheet(ctx, sub[0], sub[1]); else subSheet(ctx, undefined, subFrom(t, ctx.state.ledger.transactions)); } }, sub ? `サブスクに登録済み（${sub[1].name}）` : 'サブスクに追加')
+        : null,
       h('label', null, 'メモ', memo),
       h('div', { class: 'actions' }, h('button', { type: 'button', onclick: () => close() }, '閉じる'), h('button', { type: 'submit', class: 'primary' }, '保存')),
     );
@@ -2274,7 +2277,7 @@ function subSheet(ctx, id, item, price) {
   const show = () => { monthField.hidden = cycle !== 'year'; };
   show();
   const error = h('p', { class: 'error', role: 'alert' });
-  sheet(item ? 'サブスクを変える' : 'サブスクを追加', (close) => {
+  sheet(id ? 'サブスクを変える' : 'サブスクを追加', (close) => {
     const save = (/** @type {Record<string, any>} */ subs) => { close(); return ctx.saveUser({ ...u, subs }); };
     return h(
       'form',
@@ -2286,6 +2289,7 @@ function subSheet(ctx, id, item, price) {
           if (!name.value.trim()) { error.textContent = '名前を入れてください'; return; }
           if (!(yen > 0)) { error.textContent = '金額を円で入れてください'; return; }
           save({ ...(u.subs ?? {}), [id ?? crypto.randomUUID()]: { name: name.value.trim(), amount: yen, cycle, ...(cycle === 'year' ? { month: month.value } : {}), match: item?.match ?? subKey(name.value) } });
+          if (!id) toast('サブスクに追加しました');
         },
       },
       choice('払い方', [['month', '月払い'], ['year', '年払い']], cycle, (k) => { cycle = /** @type {'month'|'year'} */ (k); show(); }),
@@ -3014,7 +3018,7 @@ function driveSaveCard(ctx) {
   const n = on ? ctx.unsavedCount() : 0;
   return card(
     '分類などを Drive に自動保存',
-    h('p', null, 'カテゴリの分類、明細ごとの手直し、メモ、対応付け、固定費・一度きりの指定、目標金額を保存します。明細や残高は含みません。'),
+    h('p', null, 'カテゴリの分類、明細ごとの手直し、メモ、対応付け、固定費・一度きりの指定、大きな支払いの予定、サブスク、ローン、目標金額を保存します。明細や残高は含みません。'),
     on
       ? h('p', null, s.conflict ? '▲ Drive に別の端末の保存があります。「今すぐ保存」を押すと、どちらを使うか選べます。' : `前回の保存：${s.at ? new Date(s.at).toLocaleString('ja-JP') : 'まだありません'}${n ? `／未保存の変更 ${n}件` : '／すべて保存済み'}`)
       : null,

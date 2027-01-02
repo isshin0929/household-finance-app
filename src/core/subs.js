@@ -72,6 +72,22 @@ export function subStatus(u, txs, today, last) {
     .sort((a, b) => (b.sub.cycle === 'month' ? b.sub.amount * 12 : b.sub.amount) - (a.sub.cycle === 'month' ? a.sub.amount * 12 : a.sub.amount));
 }
 
+/** 明細の店名から、登録に使う短い名前を作る。 @param {string} s */
+const subName = (s) => chainName(s).replace(/^\S*国内利用 (?:[A-Z]{2,4} )?|^海外利用 \d+ /, '').replace(/利用国.*$/, '').replace(/ 販売: .*$/, '').slice(0, 30);
+/** 何日あいているか @param {Tx} a @param {Tx} b */
+const gap = (a, b) => (Date.parse(a.date) - Date.parse(b.date)) / 864e5;
+
+/** この明細の支払いに当たる登録済みのサブスク。 @param {State} u @param {Tx} t */
+export const subOf = (u, t) => subList(u).find(([, s]) => (s.match || subKey(s.name)) === subKey(t.merchant) && Math.abs(expenseOf(t) - s.amount) <= s.amount * 0.5) ?? null;
+
+/** 明細からサブスクの下書きを作る。1年ほどあけた近い額だけが見つかれば年払い、ほかは月払い。 @param {Tx} t @param {Tx[]} txs @returns {Sub} */
+export function subFrom(t, txs) {
+  const key = subKey(t.merchant);
+  const gaps = txs.filter((x) => x.id !== t.id && x.kind === 'expense' && subKey(x.merchant) === key && Math.abs(expenseOf(x) - expenseOf(t)) <= expenseOf(t) * 0.3).map((x) => Math.abs(gap(x, t)));
+  const year = !gaps.some((d) => d >= 20 && d <= 70) && (gaps.some((d) => d >= 330 && d <= 400) || /年額|年会費|年間/.test(t.merchant));
+  return { name: subName(t.merchant), amount: expenseOf(t), cycle: year ? 'year' : 'month', month: t.date.slice(5, 7), match: key };
+}
+
 /** サブスクらしい分類と名前 */
 const SUBSCRIBED = new Set(['情報サービス', '映画・音楽・ゲーム', '書籍', '本', 'その他趣味・娯楽', 'その他通信費', '会費']);
 /** 名前が似ていても、会費ではないもの */
@@ -98,14 +114,13 @@ export function subCandidates(u, txs, today, rejected = () => false) {
   for (const [key, g] of groups) {
     g.sort((a, b) => (a.date < b.date ? 1 : -1));
     const near = (/** @type {Tx} */ a, /** @type {Tx} */ b, /** @type {number} */ r) => Math.abs(expenseOf(a) - expenseOf(b)) <= expenseOf(b) * r;
-    const name = chainName(g[0].merchant).replace(/^\S*国内利用 (?:[A-Z]{2,4} )?|^海外利用 \d+ /, '').replace(/利用国.*$/, '').replace(/ 販売: .*$/, '').slice(0, 30);
+    const name = subName(g[0].merchant);
     const recent = g.filter((t) => monthOf(t.date) >= addMonths(now, -12));
     const monthly = recent.find((x) => monthOf(x.date) >= addMonths(now, -3) && expenseOf(x) >= 100 && new Set(recent.filter((t) => near(t, x, 0.05)).map((t) => monthOf(t.date))).size >= 3);
     if (monthly) {
       out.push({ key, sub: /** @type {Sub} */ ({ name, amount: expenseOf(monthly), cycle: 'month', match: key }) });
       continue;
     }
-    const gap = (/** @type {Tx} */ a, /** @type {Tx} */ b) => (Date.parse(a.date) - Date.parse(b.date)) / 864e5;
     const yearly = recent.find((x) => expenseOf(x) >= 1000 && ((g.length <= 2 && NAMED.test(x.merchant)) || (!/^(書籍|本)$/.test(x.subcategory) && g.some((t) => gap(x, t) >= 330 && gap(x, t) <= 400 && near(t, x, 0.3)))));
     if (yearly) out.push({ key, sub: /** @type {Sub} */ ({ name, amount: expenseOf(yearly), cycle: 'year', month: yearly.date.slice(5, 7), match: key }) });
   }

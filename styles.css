@@ -900,3 +900,7 @@ button.row-link { width: 100%; padding: 4px 0 0; border: 0; border-top: 1px soli
 .house-result .big-number small:first-child { margin: 0 6px 0 0; }
 .house-rates input { width: 100%; min-width: 0; }
 .house-rates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
+
+.sub-add { width: 100%; margin: 10px 0 4px; overflow-wrap: anywhere; }
+dialog fieldset { min-width: 0; }
+dialog .row2 > select { min-width: 0; max-width: 100%; }
