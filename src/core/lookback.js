@@ -379,9 +379,10 @@ const ENDED_MIN = 30000;
  * 黒字までのペース。11月分までそろったら来年の、それまでは今年の黒字を目指す。
  * 比べる元（base）は、今年なら前の年、来年なら直近12か月。1年分の記録がなければ null。
  * @param {Ledger} L @param {Tx[]} txs @param {Record<string, 'yes'>} [ended]  今年は払わない支出（元の年からだけ除く）
- * @param {import('./plans.js').PlanState & import('./subs.js').State} [plans]  大きな支払いの予定（元の年の同じ支払いと入れ替える）とローンの増減
+ * @param {import('./plans.js').PlanState & import('./subs.js').State & {surplusGoals?: Record<string, number>}} [plans]  大きな支払いの予定（元の年の同じ支払いと入れ替える）とローンの増減
+ * @param {number} [amount]  年間でいくら残すか。なければ保存済みの目標、それもなければ 0（赤字にしない）
  */
-export function blackPace(L, txs, ended = {}, plans = {}) {
+export function blackPace(L, txs, ended = {}, plans = {}, amount) {
   const last = lastFullMonth(L);
   if (!last || !txs.length) return null;
   const n = Number(last.slice(5));
@@ -398,13 +399,15 @@ export function blackPace(L, txs, ended = {}, plans = {}) {
   plan.left -= loanShift;
   const list = txs.filter((t) => !(ended[t.id] === 'yes' && t.date <= r.to) && !plan.replaced(t));
   const left = 12 - months;
+  const goal = amount ?? (Number(plans.surplusGoals?.[target]) || 0);
+  // 残りの月が比べる元の期間
+  const rest = months ? span(prev, months + 1, 12) : r;
   // 残りの月が元の年と同じだった場合の年間収支
   let raw = base;
   let same = net(list, r) - plan.left;
   let forecast = same;
   if (months) {
     const cur = span(target, 1, months);
-    const rest = span(prev, months + 1, 12);
     raw = net(txs, cur) + net(txs, rest);
     same = net(list, cur) + net(list, rest) - plan.left;
     // 途中から記録が始まった口座は、良くなったように見えるので伸びの計算から除く
@@ -427,9 +430,13 @@ export function blackPace(L, txs, ended = {}, plans = {}) {
     base,
     months,
     left,
-    need: Math.max(0, -same) / left,
+    goal,
+    same,
+    rest,
+    restTxs: list.filter((t) => isCashflow(t) && within(t, rest)),
+    need: Math.max(0, goal - same) / left,
     forecast,
-    progress: forecast >= 0 ? 1 : base < 0 ? Math.max(0, (forecast - base) / -base) : 0,
+    progress: forecast >= goal ? 1 : base < goal ? Math.max(0, (forecast - base) / (goal - base)) : 0,
     // 大きな支払いの予定と「今年はない」を反映して、どれだけ変わるか（＋は良くなる）
     shift: same - raw,
     loanShift,

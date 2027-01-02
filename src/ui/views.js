@@ -13,6 +13,7 @@ import { withCategoryEdit, withStoreCategory } from '../core/ledger.js';
 import { toCsv } from '../core/csv.js';
 import { aiPeriod, aiReport } from '../core/ai-export.js';
 import * as LB from '../core/lookback.js';
+import { cutOf, goalPlan, netWith, recoverGoals, savedNet } from '../core/goal.js';
 import { houseOf, housePeak, reviewMonths, simulateHouse } from '../core/house.js';
 import { loanLeft, loanList, loanRelief, subCandidates, subFrom, subKey, subOf, subStatus, subTotals } from '../core/subs.js';
 import { planList, planMonths, planReserve } from '../core/plans.js';
@@ -160,6 +161,8 @@ function lookback(ctx) {
   const cands = S.oneOffs ? 0 : oneOffCandidates(txs, ctx.state.user.oneOffs ?? {}).filter((t) => t.date.startsWith(year)).length;
   // 今年を見ているときだけ、黒字までのペースと固定費の変化を出す
   const pace = year === years[0] ? LB.blackPace(L, txs, ctx.state.user.endedCosts, ctx.state.user) : null;
+  const G = pace && ctx.state.user.surplusGoals?.[pace.target] != null && Object.keys(ctx.state.budgets).length ? goalPlan(L, txs, ctx.state.user, ctx.state.budgets) : null;
+  const goalNet = G ? savedNet(G) : null;
   const news = year === years[0] ? LB.fixedChanges(L, ctx.state.user.fixedOverrides) : [];
   const netCard = h(
     'section',
@@ -266,7 +269,7 @@ function lookback(ctx) {
     setEnter(dir);
     ctx.go('', { y: years[at - dir] });
   };
-  const body = h('div', { class: 'stack lookback swipe-body' }, year === years[0] ? renewalNotice(ctx) : null, netCard, pace ? paceCard(pace) : null, pace ? planCard(ctx, txs) : null, costCard, seasonCard, yearCard);
+  const body = h('div', { class: 'stack lookback swipe-body' }, year === years[0] ? renewalNotice(ctx) : null, netCard, pace ? paceCard(pace, goalNet) : null, pace ? planCard(ctx, txs) : null, costCard, seasonCard, yearCard);
   const root = h(
     'div',
     { class: 'stack lookback' },
@@ -295,27 +298,33 @@ function accountSheet(ctx, list) {
 /** 固定費の変化の呼び名 @type {['started'|'raised'|'stopped', string][]} */
 const NEWS = [['started', '新しく'], ['raised', '値上がり'], ['stopped', '止まった']];
 
-/** 黒字まで、あと月いくらか。棒は元の年の赤字（左端）から黒字（右端）までのどこまで来たか。 @param {NonNullable<ReturnType<typeof LB.blackPace>>} p */
-function paceCard(p) {
-  const ok = p.forecast >= 0;
+/** 年間で残す額の表示。 @param {number} v */
+const goalLabel = (v) => (v ? `${v > 0 ? '＋' : '−'}${Math.abs(v / 10000)}万円` : '黒字');
+
+/** 黒字まで、あと月いくらか。棒は元の年の赤字（左端）から黒字（右端）までのどこまで来たか。 @param {NonNullable<ReturnType<typeof LB.blackPace>>} p @param {number|null} plan  設定した目標を守ったときの年間収支（目標を決めていなければ null） */
+function paceCard(p, plan) {
+  const ok = p.forecast >= p.goal;
   const big = p.shift - p.loanShift;
   const now = p.months >= 3 ? '今のペースなら' : `残りが${p.baseLabel}と同じなら`;
   return h(
     'section',
     { class: 'card pace' },
-    h('p', { class: 'kicker' }, `${p.target}年の黒字まで`),
+    h('p', { class: 'kicker' }, p.goal ? `${p.target}年の目標（${goalLabel(p.goal)}）まで` : `${p.target}年の黒字まで`),
     p.need > 0
       ? h('p', { class: 'big-number' }, h('small', null, '月あと'), man(Math.ceil(p.need / 1000) * 1000), h('small', null, '万円'))
-      : h('h2', null, p.months ? '去年と同じように使えば黒字' : `${p.baseLabel}と同じなら黒字`),
-    p.base < 0
+      : h('h2', null, `${p.months ? '去年と同じように使えば' : `${p.baseLabel}と同じなら`}${p.goal ? '目標に届く' : '黒字'}`),
+    p.base < p.goal
       ? [
           h('div', { class: `pace-bar ${ok ? 'ok' : ''}`, 'aria-hidden': 'true' }, h('i', { style: { width: `${p.progress * 100}%` } })),
-          h('div', { class: 'pace-ends' }, h('span', null, `${p.baseLabel} ${signedMan(p.base)}`), h('span', null, '黒字')),
+          h('div', { class: 'pace-ends' }, h('span', null, `${p.baseLabel} ${signedMan(p.base)}`), h('span', null, goalLabel(p.goal))),
         ]
       : null,
-    p.months ? h('p', { class: 'lead' }, ok ? `${now}、黒字に届きます。` : `${now}、年間${signedMan(p.forecast)}万円です。`) : null,
+    p.months ? h('p', { class: 'lead' }, ok ? `${now}、${p.goal ? '目標' : '黒字'}に届きます。` : `${now}、年間${signedMan(p.forecast)}万円です。`) : null,
     Math.abs(big) >= 500 ? h('p', { class: 'hint' }, `大きな支払いが${p.baseLabel}より${man(big)}万円${big > 0 ? '少ない' : '多い'}予定を反映しています。`) : null,
     Math.abs(p.loanShift) >= 500 ? h('p', { class: 'hint' }, `ローンの支払いが${man(Math.abs(p.loanShift))}万円${p.loanShift > 0 ? '減る' : '増える'}分を反映しています。`) : null,
+    h('a', { class: 'row-link', href: '#/goal' },
+      h('span', null, plan == null ? '目標を考える' : plan >= p.goal ? `今の目標を守れば ${signedMan(plan)}万円` : `今の目標では ${signedMan(plan)}万円`),
+      h('span', { class: 'row-value' }, plan != null && plan < p.goal ? '立て直す' : null, icon('chevron'))),
   );
 }
 
@@ -996,7 +1005,8 @@ function more(ctx) {
     ]),
     group('見る', [
       ['plan', '大きな支払いの予定', 'calendar', '用意しておくお金と、黒字の目標への反映'],
-      ['budget', '目標', 'target', '大分類・中分類ごとの月の目標金額'],
+      ['goal', '黒字の目標', 'target', '年間で残す額から、費目ごとの目標を決める'],
+      ['budget', '費目ごとの目標', 'chart', '大分類・中分類ごとの月の目標金額'],
       ['ai', 'AI用のデータ', 'question', '集計した数字をAIに渡して質問する'],
     ]),
     group('設定', [['data', 'データ', 'database', '取り込み・Drive・バックアップ']]),
@@ -2217,6 +2227,127 @@ function budget(ctx) {
   );
 }
 
+// ======================= 黒字の目標 =======================
+const GOAL_LEVELS = [0, 100000, 300000];
+/** 年間で残す額を選び、どの費目をいくらにするかを決める。保存するまで何も変えない。 @param {Ctx} ctx */
+function goalPage(ctx) {
+  const L = ctx.state.ledger;
+  if (!L.transactions.length) return empty(ctx);
+  const u = ctx.state.user;
+  const budgets = ctx.state.budgets;
+  const txs = (ctx.state.settings.basis ?? 'use') === 'cash' ? cashBasis(L.transactions) : L.transactions;
+  const first = goalPlan(L, txs, u, budgets);
+  if (!first) return card('黒字の目標', h('p', null, '1年分の明細がそろうと、目標を考えられます。'));
+  const hasSaved = first.rows.some((r) => r.saved != null);
+  let p = first;
+  // 目標を決めたあとで届かなくなったときは、立て直し方を選ぶ
+  const kept = savedNet(first);
+  const behind = u.surplusGoals?.[first.target] != null && hasSaved && kept < first.goal;
+  const lower = Math.floor(kept / 10000) * 10000;
+  /** @type {'app'|'saved'|'recover'} */
+  let from = u.surplusGoals?.[p.target] != null && hasSaved ? 'saved' : 'app';
+  let custom = !GOAL_LEVELS.includes(p.goal);
+  /** @type {Map<string, number|null>} */
+  let goals = new Map();
+  const load = () => { const again = from === 'recover' ? recoverGoals(p.rows, p.need) : []; goals = new Map(p.rows.map((r, i) => [r.key, from === 'app' ? r.plan : from === 'recover' ? again[i] : r.saved])); };
+  load();
+  const yen = (/** @type {number} */ v) => `${man(v)}万円`;
+  const box = h('div', { class: 'stack' });
+  const setAmount = (/** @type {number} */ v) => {
+    p = /** @type {NonNullable<typeof p>} */ (goalPlan(L, txs, u, budgets, v));
+    if (from !== 'saved') load();
+    draw();
+  };
+  const step = (/** @type {(typeof p.rows)[number]} */ r, /** @type {number} */ d) => {
+    const v = goals.get(r.key) ?? null;
+    const next = v == null ? (d < 0 ? Math.ceil(r.base / 1000 - 1) * 1000 : null) : v + d;
+    goals.set(r.key, next == null || next >= Math.max(r.base, v != null && d < 0 ? Infinity : 0) ? null : Math.max(1000, next));
+    draw(`${r.key}|${d}`);
+  };
+  const save = async () => {
+    const b = { ...budgets };
+    for (const [k, v] of goals) {
+      if (v == null) delete b[k];
+      else b[k] = v;
+    }
+    await ctx.saveBudgets(b);
+    await ctx.saveUser({ ...ctx.state.user, surplusGoals: { ...(ctx.state.user.surplusGoals ?? {}), [p.target]: p.goal } });
+    toast('目標を保存しました');
+    ctx.go('', {});
+  };
+  /** @param {string} [focus] */
+  const draw = (focus) => {
+    const cut = p.rows.reduce((a, r) => a + cutOf(r, goals.get(r.key) ?? null), 0);
+    const net = netWith(p, cut);
+    const ok = net >= p.goal;
+    const row = (/** @type {(typeof p.rows)[number]} */ r) => {
+      const v = goals.get(r.key) ?? null;
+      const btn = (/** @type {number} */ d) => h('button', { 'data-step': `${r.key}|${d}`, 'aria-label': `${r.name}の目標を1,000円${d < 0 ? '下げる' : '上げる'}`, disabled: (d > 0 && v == null) || (d < 0 && v != null && v <= 1000) ? true : null, onclick: () => step(r, d) }, d < 0 ? '−' : '＋');
+      return h(
+        'li',
+        null,
+        h('span', { class: 'ended-name' }, r.name, h('small', null, `${p.months ? '去年' : '今'} ${yen(r.base)}`)),
+        h('span', { class: 'goal-step' }, btn(-1000), h('span', { class: v == null ? 'keep' : 'money' }, v == null ? '今のまま' : yen(v)), btn(1000)),
+      );
+    };
+    // 並びは案で決め、押している間は動かさない
+    const main = p.rows.filter((r) => cutOf(r, r.plan) > 0 || r.saved != null);
+    const rest = p.rows.filter((r) => !main.includes(r));
+    const open = /** @type {HTMLDetailsElement|null} */ (box.querySelector('details'))?.open;
+    const pill = (/** @type {string} */ label, /** @type {boolean} */ on, /** @type {() => void} */ f) => h('button', { class: on ? 'on' : null, 'aria-pressed': String(on), onclick: f }, label);
+    const amount = /** @type {HTMLInputElement} */ (h('input', { type: 'number', step: 1, value: String(Math.round(p.goal / 10000)), onchange: () => setAmount(Math.round(Number(amount.value) || 0) * 10000) }));
+    const choice = (/** @type {string} */ label, /** @type {string} */ note, /** @type {boolean} */ on, /** @type {() => void} */ f) => h('button', { class: on ? 'on' : null, 'aria-pressed': String(on), onclick: f }, label, h('small', null, note));
+    box.replaceChildren(
+      ...(behind
+        ? [h(
+            'section',
+            { class: 'card' },
+            h('p', { class: 'kicker' }, `今の目標では、年間${signedMan(kept)}万円`),
+            h('h2', null, 'どう立て直す？'),
+            h('div', { class: 'goal-choice', role: 'group', 'aria-label': '立て直し方' },
+              choice('取り返す', '毎月の目標を下げる', from === 'recover', () => { from = 'recover'; custom = !GOAL_LEVELS.includes(first.goal); setAmount(first.goal); }),
+              choice('残す額を下げる', `${goalLabel(first.goal)} → ${goalLabel(lower)}`, from === 'saved' && p.goal === lower, () => { from = 'saved'; load(); custom = !GOAL_LEVELS.includes(lower); setAmount(lower); })),
+          )]
+        : []),
+      h(
+        'section',
+        { class: 'card pace' },
+        h('h2', null, `${p.target}年にいくら残す？`),
+        h('div', { class: 'pills wrap', role: 'group', 'aria-label': '年間で残す額' },
+          GOAL_LEVELS.map((x) => pill(x ? `＋${x / 10000}万` : '黒字', !custom && p.goal === x, () => { custom = false; setAmount(x); })),
+          pill('自分で', custom, () => { custom = true; draw(); })),
+        custom ? h('label', { class: 'goal-amount' }, '残す額（万円）', amount) : null,
+        p.need > 0
+          ? [
+              h('p', { class: 'big-number' }, h('small', null, '月あと'), man(Math.ceil(p.need / 1000) * 1000), h('small', null, '万円')),
+              h('div', { class: `pace-bar ${ok ? 'ok' : ''}`, 'aria-hidden': 'true' }, h('i', { style: { width: `${Math.min(1, cut / p.need) * 100}%` } })),
+              h('p', { class: 'lead', role: 'status' }, ok ? `下の目標で、年間${signedMan(net)}万円になります。` : `あと月${yen(p.need - cut)}足りません。`),
+              !ok && from !== 'saved' ? h('p', { class: 'hint' }, '無理のない範囲の案です。固定費の見直しか、残す額を下げることも考えてください。') : null,
+            ]
+          : h('p', { class: 'lead' }, `${p.months ? '去年' : p.baseLabel}と同じ使い方で届きます。`),
+        p.big.count ? h('a', { class: 'row-link', href: '#/plan' }, h('span', null, '大きな支払いを見直す'), h('span', { class: 'row-value' }, yen(p.big.total), icon('chevron'))) : null,
+      ),
+      h(
+        'section',
+        { class: 'card' },
+        h('h2', null, '毎月の目標'),
+        hasSaved && !behind
+          ? h('div', { class: 'seg wide', role: 'group', 'aria-label': '目標の決め方' }, [['app', 'アプリの案'], ['saved', '設定中の目標']].map(([k, label]) => pill(label, from === k, () => { from = /** @type {'app'|'saved'} */ (k); load(); draw(); })))
+          : null,
+        h('ul', { class: 'goal-rows' }, main.map(row)),
+        rest.length ? h('details', { class: 'goal-rest', open: open || !main.length ? true : null }, h('summary', null, `ほかの費目（${rest.length}）`), h('ul', { class: 'goal-rows' }, rest.map(row))) : null,
+        h('div', { class: 'actions' }, h('button', { class: 'primary', onclick: save }, 'この目標にする')),
+      ),
+    );
+    if (focus) {
+      const b = [...box.querySelectorAll('[data-step]')].find((x) => x.getAttribute('data-step') === focus);
+      /** @type {HTMLElement|undefined} */ (b)?.focus({ preventScroll: true });
+    }
+  };
+  draw();
+  return box;
+}
+
 // ======================= 固定費 =======================
 /** 直近3か月に始まった・値上がりした・止まった固定費（なければ出さない）。 @param {Ctx} ctx */
 function fixedNews(ctx) {
@@ -3109,4 +3240,4 @@ function driveCard(ctx) {
 }
 
 /** @type {Record<string, (ctx: Ctx) => Node>} */
-export const views = { '': lookback, spend: analysis, tx: transactions, accounts, calendar, stores, paypay: stores, budget, fixed, review, data, assets, more, uncat, oneoff, excluded, ai: aiPage, plan: planPage };
+export const views = { '': lookback, spend: analysis, tx: transactions, accounts, calendar, stores, paypay: stores, budget, fixed, review, data, assets, more, uncat, oneoff, excluded, ai: aiPage, plan: planPage, goal: goalPage };
