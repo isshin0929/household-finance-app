@@ -195,10 +195,10 @@ function lookback(ctx) {
       null,
       h(
         'button',
-        { class: 'cost-row', 'aria-label': `${x.label} 月平均${man(x.now)}万円。${p == null ? `${lastYear}と比べられません` : p === 0 ? `${lastYear}と同じ` : `${lastYear}より${Math.abs(p)}%${p > 0 ? '増' : '減'}`}。季節ごとの比較を見る`, onclick: () => pick(x.key, true) },
+        { class: 'cost-row', 'aria-label': `${x.label} 月平均${man(x.now)}万円${x.prev != null ? `、${lastYear}は${man(x.prev)}万円` : ''}。${p == null ? `${lastYear}と比べられません` : p === 0 ? `${lastYear}と同じ` : `${lastYear}より${Math.abs(p)}%${p > 0 ? '増' : '減'}`}。季節ごとの比較を見る`, onclick: () => pick(x.key, true) },
         h('span', { class: 'cost-name' }, x.label),
         h('span', { class: 'cost-bars' }, h('i', { class: 'now', style: { width: `${(x.now / max) * 100}%` } }), x.prev != null ? h('i', { class: 'old', style: { width: `${(x.prev / max) * 100}%` } }) : null),
-        h('span', { class: 'cost-value' }, man(x.now), h('small', null, '万円')),
+        h('span', { class: 'cost-value' }, man(x.now), h('small', null, '万円'), x.prev != null ? h('span', { class: 'cost-old' }, `${man(x.prev)}万円`) : null),
         h('span', { class: `cost-change ${cls}` }, p == null ? '—' : p === 0 ? '同じ' : `${p > 0 ? '▲' : '▼'} ${Math.abs(p)}%`),
       ),
     );
@@ -551,7 +551,7 @@ function seasonChart(Z, onSelect) {
       if (!c) return;
       const hgt = Math.max(1, (c.value / max) * 112);
       svg.append(s('rect', { x: x0 + j * 23.5, y: base - hgt, width: 21, height: hgt, rx: Math.min(4, hgt / 2), class: `season-bar ${['older', 'old', 'now'][j]}${c.partial ? ' partial' : ''}` }));
-      if (j === 2) svg.append(s('text', { x: x0 + j * 23.5 + 10.5, y: base - hgt - 6, 'text-anchor': 'middle', class: 'bar-value' }, man(c.value)));
+      if (j > 0) svg.append(s('text', { x: x0 + j * 23.5 + (j === 1 ? 7.5 : 12), y: base - hgt - 6, 'text-anchor': 'middle', class: `bar-value${j === 1 ? ' old' : ''}` }, man(c.value)));
     });
     svg.append(s('text', { x: x0 + 34, y: H - 6, 'text-anchor': 'middle', class: 'tick' }, label));
     if (!Z.values.some((v) => v[i])) return;
