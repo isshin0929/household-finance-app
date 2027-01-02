@@ -43,10 +43,23 @@ export function nextRenewal(s, now) {
   return m >= now ? m : addMonths(m, 12);
 }
 
-/** サブスクの支払いらしい明細（新しい順）。同じ店のほかの買い物を除くため、金額が5割以内のものだけ。 @param {Sub} s @param {Tx[]} txs */
-function paidTx(s, txs) {
+/** ほぼ同じ額か @param {number} a @param {number} b */
+const sameYen = (a, b) => Math.abs(a - b) <= Math.max(1, b * 0.02);
+/**
+ * サブスクの支払いらしい明細（新しい順）。同じ店のほかの買い物を除くため、金額が5割以内のものだけ。
+ * 登録した額の支払いと並んで出ている別の額は、値上げではなく、同じ店のほかのサブスクとみなして除く。
+ * @param {Sub} s @param {Tx[]} txs @param {Sub[]} [all]  登録したサブスクの一覧
+ */
+function paidTx(s, txs, all = []) {
   const key = s.match || subKey(s.name);
-  return txs.filter((t) => t.kind === 'expense' && isCashflow(t) && Math.abs(expenseOf(t) - s.amount) <= s.amount * 0.5 && subKey(t.merchant) === key).sort((a, b) => (a.date < b.date ? 1 : -1));
+  const others = all.filter((o) => o !== s && (o.match || subKey(o.name)) === key).map((o) => o.amount);
+  const off = (/** @type {Tx} */ t) => Math.abs(expenseOf(t) - s.amount);
+  const near = txs.filter((t) => t.kind === 'expense' && isCashflow(t) && off(t) <= s.amount * 0.5 && subKey(t.merchant) === key && !others.some((a) => Math.abs(expenseOf(t) - a) < off(t)));
+  const exact = near.filter((t) => sameYen(expenseOf(t), s.amount));
+  // 値上げなら前の支払いから1回分あく。並んで払っているなら、どこかで半分以内に近づく
+  const limit = s.cycle === 'month' ? 20 : 200;
+  const beside = near.filter((t) => !exact.includes(t) && exact.some((e) => Math.abs(gap(t, e)) < limit)).map(expenseOf);
+  return near.filter((t) => exact.includes(t) || !beside.some((a) => sameYen(expenseOf(t), a))).sort((a, b) => (a.date < b.date ? 1 : -1));
 }
 
 /**
@@ -56,9 +69,10 @@ function paidTx(s, txs) {
  */
 export function subStatus(u, txs, today, last) {
   const now = monthOf(today);
+  const all = subList(u).map(([, s]) => s);
   return subList(u)
     .map(([id, sub]) => {
-      const paid = paidTx(sub, txs);
+      const paid = paidTx(sub, txs, all);
       const latest = paid[0];
       const renewal = sub.cycle === 'year' ? nextRenewal(sub, now) : '';
       const done = sub.cycle === 'year' && renewal === now && !!latest && monthOf(latest.date) >= addMonths(now, -1);
@@ -77,8 +91,13 @@ const subName = (s) => chainName(s).replace(/^\S*国内利用 (?:[A-Z]{2,4} )?|^
 /** 何日あいているか @param {Tx} a @param {Tx} b */
 const gap = (a, b) => (Date.parse(a.date) - Date.parse(b.date)) / 864e5;
 
-/** この明細の支払いに当たる登録済みのサブスク。 @param {State} u @param {Tx} t */
-export const subOf = (u, t) => subList(u).find(([, s]) => (s.match || subKey(s.name)) === subKey(t.merchant) && Math.abs(expenseOf(t) - s.amount) <= s.amount * 0.5) ?? null;
+/** この明細の支払いに当たる登録済みのサブスク。 @param {State} u @param {Tx} t @param {Tx[]} txs */
+export function subOf(u, t, txs) {
+  const list = subList(u);
+  const all = list.map(([, s]) => s);
+  const key = subKey(t.merchant);
+  return list.find(([, s]) => (s.match || subKey(s.name)) === key && paidTx(s, txs, all).some((x) => x.id === t.id)) ?? null;
+}
 
 /** 明細からサブスクの下書きを作る。1年ほどあけた近い額だけが見つかれば年払い、ほかは月払い。 @param {Tx} t @param {Tx[]} txs @returns {Sub} */
 export function subFrom(t, txs) {

@@ -1,5 +1,5 @@
 // @ts-check
-import { chainName, dictKey } from './util.js';
+import { chainName, dictKey, settledName } from './util.js';
 
 /**
  * @typedef {{category: string, subcategory: string}} Cat
@@ -86,14 +86,22 @@ export function ruleCategory(merchant) {
   return null;
 }
 
+/** 取引先名 → 辞書の参照キー（明細の数だけ引くので覚えておく） @type {Map<string, string[]>} */
+const keyCache = new Map();
+
 /**
  * 辞書の参照キー（完全一致 → チェーン名の順で引く）。
  * @param {string} merchant
  */
 export function dictKeysFor(merchant) {
-  const full = dictKey(merchant);
-  const chain = dictKey(chainName(merchant));
-  return full === chain ? [full] : [full, chain];
+  const hit = keyCache.get(merchant);
+  if (hit) return hit;
+  const name = settledName(merchant);
+  // 後ろの2つは、確定前の名前のまま覚えた以前の分類
+  const keys = [...new Set([dictKey(name), dictKey(chainName(name)), dictKey(merchant), dictKey(chainName(merchant))])];
+  if (keyCache.size > 20000) keyCache.clear();
+  keyCache.set(merchant, keys);
+  return keys;
 }
 
 /**
@@ -101,7 +109,7 @@ export function dictKeysFor(merchant) {
  * @param {string} merchant
  */
 export function learnKeyFor(merchant) {
-  return dictKey(chainName(merchant));
+  return dictKey(chainName(settledName(merchant)));
 }
 
 /**

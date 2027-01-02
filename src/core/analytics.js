@@ -490,13 +490,22 @@ export function periodKeys(scale, first, last) {
  * @returns {Tx[]}
  */
 export function cashBasis(txs) {
-  return txs
+  let moved = false;
+  const out = txs
     .filter((t) => t.source === 'mf')
-    .map((t) => {
+    .map((x) => {
+      let t = x;
+      // 使った月に移した PayPayカードの引き落としを、引き落とされた日に戻す
+      if (x.bookedFrom) {
+        moved = true;
+        t = { ...x, date: x.bookedFrom, bookedFrom: undefined };
+      }
+      /** @type {'income'|'expense'} */
       const kind = t.origType === 'income' ? 'income' : 'expense';
       if (t.kind === kind) return t;
       return { ...t, kind, category: t.raw?.category || t.category, subcategory: t.raw?.subcategory || t.raw?.category || t.subcategory };
     });
+  return moved ? out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)) : out;
 }
 
 /**

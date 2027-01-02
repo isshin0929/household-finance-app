@@ -6,7 +6,7 @@ import { categoryColor, categoryIcon, categoryIconName, icon } from './icons.js'
 import { barChart, donut, hbars, legend, lineChart, meter } from './charts.js';
 import { countUp, enteringBySwipe, followSwipe, pullToRefresh, setEnter, sheet } from './motion.js';
 import {
-  accountChanges, accountGroups, assetBreakdown, assetSeries, budgetKey, budgetUsage, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, staleAccounts, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, incomeOf, filterTx, fixedCostPlan, fixedKeyOf, fixedMonthly, FIXED_MIN_AMOUNT, ONE_OFF_MIN, latestAccounts, monthly, oneOffCandidates, oneOffTotals, paypayAnalysis, pointSummary,
+  accountChanges, accountGroups, assetBreakdown, assetSeries, budgetKey, budgetUsage, parseBudgetKey, categoryBreakdown, cashBasis, daily, periodKeyOf, periodKeys, periodLabel, periodRange, periodShortLabel, shiftPeriod, staleAccounts, summarizeBy, detectFixedCosts, detectRecurring, expenseOf, incomeOf, filterTx, fixedCostPlan, fixedKeyOf, fixedMonthly, FIXED_MIN_AMOUNT, ONE_OFF_MIN, latestAccounts, monthly, oneOffCandidates, oneOffTotals, paypayAnalysis, pointSummary,
 } from '../core/analytics.js';
 import { learnKeyFor } from '../core/categorize.js';
 import { withCategoryEdit, withStoreCategory } from '../core/ledger.js';
@@ -67,10 +67,15 @@ function empty(ctx) {
   );
 }
 
+/** 取り込んだファイルに、数える明細がないとき。 @param {boolean} cash */
+function noTx(cash) {
+  return card('明細がありません', h('p', null, cash ? 'マネフォ基準では、マネーフォワードの明細だけを数えます。' : '明細のファイル（mf-*-transactions.json、paypay-*.csv）を取り込むと表示されます。'));
+}
+
 /** 対象月：データの最新月。 @param {Ctx} ctx */
 function latestMonth(ctx) {
   const t = ctx.state.ledger.transactions[0];
-  return t ? monthOf(t.date) : new Date().toISOString().slice(0, 7);
+  return t ? monthOf(t.date) : localToday().slice(0, 7);
 }
 
 /** 月の選択。 @param {string} value @param {string[]} months @param {(m: string) => void} onChange */
@@ -588,7 +593,7 @@ function currentPeriod(ctx, memo = spendPeriod) {
   /** @type {Scale} */
   const scale = ps === 'month' || ps === 'year' || ps === 'all' ? ps : memo.scale;
   memo.scale = scale;
-  const lastDate = txs[0]?.date ?? new Date().toISOString().slice(0, 10);
+  const lastDate = txs[0]?.date ?? localToday();
   const firstDate = txs[txs.length - 1]?.date ?? lastDate;
   const first = periodKeyOf(scale, firstDate);
   const last = periodKeyOf(scale, lastDate);
@@ -1059,7 +1064,12 @@ function transactions(ctx) {
   const apply = (/** @type {Record<string, string>} */ patch) => {
     const cur = Object.fromEntries(params.entries());
     delete cur.limit;
-    if ('from' in patch || 'to' in patch) delete cur.month;
+    if (('from' in patch || 'to' in patch) && cur.month) {
+      // 月で開いた一覧の片方の日付だけを変えても、もう片方は残す
+      const r = periodRange('month', cur.month);
+      delete cur.month;
+      Object.assign(cur, r);
+    }
     ctx.go('tx', { ...cur, ...patch });
   };
   const input = (/** @type {string} */ key, /** @type {Record<string, any>} */ attrs) =>
@@ -1169,7 +1179,7 @@ function exportCsv(list) {
   for (const t of list) {
     rows.push([t.date, t.time ?? '', t.description, t.amount, KIND_LABEL[t.kind], t.category, t.subcategory, t.account, SOURCE_LABEL[t.source], t.payment ? paymentText(t.payment) : '', t.memo ?? '', t.note ?? '']);
   }
-  download(`kakeibo-${new Date().toISOString().slice(0, 10)}.csv`, toCsv(rows), 'text/csv;charset=utf-8');
+  download(`kakeibo-${localToday()}.csv`, toCsv(rows), 'text/csv;charset=utf-8');
   toast('CSV を書き出しました（家計データを含むため取り扱いに注意してください）');
 }
 
@@ -1196,7 +1206,7 @@ function editTx(ctx, t) {
     const oneOffChk = /** @type {HTMLInputElement} */ (h('input', { type: 'checkbox', checked: !!t.oneOff }));
     const editable = t.kind !== 'transfer' && t.kind !== 'point';
     const linked = t.linkedId ? ctx.state.ledger.byId.get(t.linkedId) : null;
-    const sub = t.kind === 'expense' && expenseOf(t) > 0 ? subOf(ctx.state.user, t) : null;
+    const sub = t.kind === 'expense' && expenseOf(t) > 0 ? subOf(ctx.state.user, t, ctx.state.ledger.transactions) : null;
     const save = async () => {
       let u = ctx.state.user;
       if (editable && (catSel.value !== t.category || subSel.value !== t.subcategory || scopeRow.checked)) {
@@ -1496,6 +1506,7 @@ function analysis(ctx) {
   const cash = (ctx.state.settings.basis ?? 'use') === 'cash';
   const mode = lastMode;
   const txs = cash ? cashBasis(ctx.state.ledger.transactions) : ctx.state.ledger.transactions;
+  if (!txs.length) return h('div', { class: 'stack' }, spendTabs(ctx, 'spend'), noTx(cash));
   const sums = summarizeBy(txs, P.scale);
   const cur = sums.get(P.key);
   // 推移グラフ：月は直近13か月、年・全期間は年ごと
@@ -1743,7 +1754,7 @@ function uncat(ctx) {
   if (pr && UNCAT_RANGES.some(([k]) => k === pr)) uncatRange = pr;
   const txs = ctx.state.ledger.transactions;
   // 対象期間：最新の明細の日付から数えて直近◯か月
-  const latest = txs[0]?.date ?? new Date().toISOString().slice(0, 10);
+  const latest = txs[0]?.date ?? localToday();
   const months = UNCAT_RANGES.find(([k]) => k === uncatRange)?.[2] ?? 0;
   const from = months ? `${addMonths(latest.slice(0, 7), -(months - 1))}-01` : '';
   /** @type {Map<string, {name: string, rows: Tx[], total: number, last: string}>} */
@@ -2122,7 +2133,14 @@ function budget(ctx) {
   const txs = cash ? cashBasis(ctx.state.ledger.transactions) : ctx.state.ledger.transactions;
   const usage = budgetUsage(txs, periodRange('month', m), ctx.state.budgets);
   const options = ctx.categoryOptions();
-  const cats = [...options.keys()].filter((c) => c !== '収入' && c !== '未分類');
+  // 目標だけが残っている分類も出す（出さないと、保存したときに目標が消える）
+  for (const key of Object.keys(ctx.state.budgets)) {
+    const { category, sub } = parseBudgetKey(key);
+    if (!options.has(category)) options.set(category, new Set());
+    if (sub) options.get(category)?.add(sub);
+  }
+  const has = (/** @type {string} */ c, /** @type {string} */ x) => ctx.state.budgets[x ? budgetKey(c, x) : c] > 0;
+  const cats = [...options.keys()].filter((c) => (c !== '収入' && c !== '未分類') || Object.keys(ctx.state.budgets).some((k) => parseBudgetKey(k).category === c));
   // 過去3か月平均（目標の目安）
   const past = [1, 2, 3].map((i) => categoryBreakdown(txs, periodRange('month', addMonths(m, -i)), 'expense'));
   const avg = (/** @type {string} */ c, /** @type {string} */ sub = '') =>
@@ -2130,12 +2148,12 @@ function budget(ctx) {
   /** @type {{key: string, el: HTMLInputElement}[]} */
   const inputs = [];
   const input = (/** @type {string} */ key, /** @type {string} */ label, /** @type {number} */ hint) => {
-    const el = /** @type {HTMLInputElement} */ (h('input', { type: 'number', min: 0, step: 1000, inputmode: 'numeric', value: ctx.state.budgets[key] ? String(ctx.state.budgets[key]) : '', placeholder: `目安 ${hint.toLocaleString('ja-JP')}`, 'aria-label': `${label}の月の目標` }));
+    const el = /** @type {HTMLInputElement} */ (h('input', { type: 'number', min: 0, step: 1, inputmode: 'numeric', value: ctx.state.budgets[key] ? String(ctx.state.budgets[key]) : '', placeholder: `目安 ${hint.toLocaleString('ja-JP')}`, 'aria-label': `${label}の月の目標` }));
     inputs.push({ key, el });
     return el;
   };
   const groups = cats.map((c) => {
-    const subs = [...(options.get(c) ?? [])].filter((x) => x && x !== '未分類').sort();
+    const subs = [...(options.get(c) ?? [])].filter((x) => x && (x !== '未分類' || has(c, x))).sort();
     const set = subs.filter((x) => ctx.state.budgets[budgetKey(c, x)] > 0).length;
     return h(
       'div',
@@ -2571,12 +2589,14 @@ function fixed(ctx) {
   const { items, excluded } = fixedCostPlan(txs, overrides);
   const monthlyFixed = fixedMonthly(txs, items);
   const months = monthly(txs);
-  const lastMonth = monthOf(txs[0]?.date ?? new Date().toISOString().slice(0, 10));
+  const lastMonth = monthOf(txs[0]?.date ?? localToday());
   const keys = periodKeys('month', addMonths(lastMonth, -(fixedSpan - 1)), lastMonth);
   const total = items.reduce((a, x) => a + x.monthlyAmount, 0);
   const cur = monthlyFixed.get(lastMonth)?.total ?? 0;
-  const inProgress = lastMonth === new Date().toISOString().slice(0, 7);
-  const done = keys.slice(0, -1).slice(-12); // 今月（途中）を除く直近12か月
+  const inProgress = lastMonth === localToday().slice(0, 7);
+  // 最新の月（途中）を除く直近12か月。グラフの期間には関わらない
+  const firstMonth = monthOf(txs[txs.length - 1]?.date ?? localToday());
+  const done = periodKeys('month', addMonths(lastMonth, -12), addMonths(lastMonth, -1)).filter((k) => k >= firstMonth);
   const avg = done.length ? Math.round(done.reduce((a, k) => a + (monthlyFixed.get(k)?.total ?? 0), 0) / done.length) : 0;
   const avgExp = done.length ? done.reduce((a, k) => a + (months.get(k)?.expense ?? 0), 0) / done.length : 0;
   const ratio = avgExp ? avg / avgExp : 0;
@@ -2975,7 +2995,7 @@ function data(ctx) {
                 { files: ctx.state.files, kv: { user: ctx.state.user, budgets: ctx.state.budgets, settings: ctx.state.settings } },
                 pw.value || undefined,
               );
-              download(`kakeibo-backup-${new Date().toISOString().slice(0, 10)}${pw.value ? '-encrypted' : ''}.json`, text, 'application/json');
+              download(`kakeibo-backup-${localToday()}${pw.value ? '-encrypted' : ''}.json`, text, 'application/json');
               pw.value = '';
               toast('バックアップを書き出しました');
             },
@@ -3081,7 +3101,8 @@ function driveCard(ctx) {
           ? h('p', { class: 'hint' }, 'OAuth クライアント ID はアプリに設定済みです。')
           : h('label', null, 'OAuth クライアント ID（Google Cloud で作成したウェブアプリ用）', idInput),
         h('label', null, 'フォルダ ID（任意）', folderInput),
-        h('div', { class: 'actions left' }, h('button', { type: 'submit' }, '保存')),
+        h('div', { class: 'actions left' }, h('button', { type: 'submit' }, '保存'), h('button', { type: 'button', disabled: !ctx.clientId(), onclick: () => ctx.syncDrive(true) }, 'すべて読み込み直す')),
+        h('p', { class: 'hint' }, 'アプリで削除したファイルも、Drive に残っていればもう一度取り込みます。'),
       ),
     ),
   );

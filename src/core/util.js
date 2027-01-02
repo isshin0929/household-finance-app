@@ -13,6 +13,12 @@ export function normText(s) {
 }
 
 /**
+ * カードの明細が確定する前だけ付く「◯◯国内利用 ABC」を外した名前（確定の前後で同じ取引先として扱う）。
+ * @param {string} s
+ */
+export const settledName = (s) => s.replace(/^\S*国内利用 (?:[A-Z]{2,4} )?(?=\S)/, '');
+
+/**
  * 取引先・内容から辞書キーを作る（大文字小文字・空白を無視）。
  * @param {unknown} s
  */

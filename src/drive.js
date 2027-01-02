@@ -174,7 +174,7 @@ export function fileVersion(f) {
 /**
  * 前回から新しく追加・更新されたファイルだけをダウンロードする。
  * @param {{folderId?: string, folderName: string, seen: Record<string, string>}} o
- * @returns {Promise<{items: {name: string, text: string}[], seen: Record<string, string>, total: number, folderId: string}>}
+ * @returns {Promise<{items: {name: string, text: string, driveId: string}[], seen: Record<string, string>, total: number, folderId: string}>}
  */
 export async function fetchNewFiles(o) {
   const folderId = await resolveFolder(o);
@@ -183,12 +183,12 @@ export async function fetchNewFiles(o) {
   const fresh = files
     .filter((f) => o.seen[f.id] !== fileVersion(f))
     .sort((a, b) => (a.modifiedTime === b.modifiedTime ? (a.name < b.name ? -1 : 1) : a.modifiedTime < b.modifiedTime ? -1 : 1));
-  /** @type {{name: string, text: string}[]} */
+  /** @type {{name: string, text: string, driveId: string}[]} */
   const items = [];
   const seen = { ...o.seen };
   for (const f of fresh) {
     const text = /** @type {string} */ (await api(`files/${encodeURIComponent(f.id)}`, { alt: 'media' }, 'text'));
-    items.push({ name: f.name, text });
+    items.push({ name: f.name, text, driveId: f.id });
     seen[f.id] = fileVersion(f);
   }
   return { items, seen, total: files.length, folderId };

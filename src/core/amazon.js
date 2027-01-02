@@ -97,13 +97,20 @@ export function matchAmazon(txs) {
     for (const t of ts) used.add(t.id);
     for (const c of cs) out.matched.set(c.id, { itemIds: ts.map((t) => t.id), how });
   };
+  /** 請求日 → 商品明細の日と日数の差（何度も使うので覚えておく） @type {Map<string, {d: string, gap: number}[]>} */
+  const gaps = new Map();
   /** 請求に近い日から順に。 @param {string} date @param {number} max */
-  const near = (date, max) =>
-    [...days.keys()]
-      .map((d) => ({ d, gap: dayDiff(d, date) }))
-      .filter((x) => x.gap >= -AMAZON_WINDOW.before && x.gap <= max)
-      .sort((a, b) => Math.abs(a.gap) - Math.abs(b.gap))
-      .map((x) => x.d);
+  const near = (date, max) => {
+    let list = gaps.get(date);
+    if (!list) {
+      list = [...days.keys()]
+        .map((d) => ({ d, gap: dayDiff(d, date) }))
+        .filter((x) => x.gap >= -AMAZON_WINDOW.before)
+        .sort((a, b) => Math.abs(a.gap) - Math.abs(b.gap));
+      gaps.set(date, list);
+    }
+    return list.filter((x) => x.gap <= max).map((x) => x.d);
+  };
 
   // 全額をポイント・ギフト券で払った商品は、請求が来ないので先に除く
   for (const d of days.keys()) {

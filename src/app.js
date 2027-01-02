@@ -1,5 +1,5 @@
 // @ts-check
-import { buildLedger, emptyUserState } from './core/ledger.js';
+import { buildLedger, emptyUserState, moveRenamed } from './core/ledger.js';
 import { parseFile } from './core/parse.js';
 import { BASE_CATEGORIES } from './core/categorize.js';
 import { formatYen, localToday, sha256Hex } from './core/util.js';
@@ -13,7 +13,7 @@ import { busyLine, closeSheet, playEnter } from './ui/motion.js';
 import { CONFIG } from './config.js';
 import * as drive from './drive.js';
 import * as driveSave from './drive-save.js';
-import { countSettings, diffSettings, makeSettingsFile, parseSettingsFile, pickSettings } from './core/settings-sync.js';
+import { countSettings, diffSettings, makeSettingsFile, mergeChanges, parseSettingsFile, pickSettings } from './core/settings-sync.js';
 
 /**
  * @typedef {import('./core/ledger.js').StoredFile} StoredFile
@@ -59,17 +59,51 @@ function clientId() {
   return CONFIG.googleClientId || state.settings.googleClientId || '';
 }
 
+// 2つの画面（タブ）で開いているとき、片方の保存をもう片方に知らせる
+const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('kakeibo') : null;
+/** 別の画面が保存した内容を、まだ読んでいない */
+let stale = false;
+const notify = () => channel?.postMessage('changed');
+/** 別の画面の変更を読み込む。入力中のダイアログがあれば、画面は描き直さない。 */
+async function catchUp() {
+  if (!stale) return;
+  stale = false;
+  await load(!document.querySelector('dialog[open]'));
+}
+channel?.addEventListener('message', () => {
+  stale = true;
+  if (!document.hidden) catchUp().catch(console.error);
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) catchUp().catch(console.error);
+});
+
+/** 保存した回数（項目ごと） @type {Record<string, number>} */
+const writes = {};
+/**
+ * 変えたところだけを、保存済みの内容に重ねて保存する（別の画面が先に保存した分を消さない）。
+ * @template {'user'|'budgets'|'settings'} K @param {K} key @param {AppState[K]} value
+ */
+async function saveMerged(key, value) {
+  const base = state[key];
+  state[key] = value;
+  const turn = (writes[key] = (writes[key] ?? 0) + 1);
+  const merged = await db.updateKV(key, (saved) => mergeChanges(base, value, saved));
+  // 保存を待つ間に次の変更があれば、そちらを優先する
+  if (turn === writes[key]) state[key] = merged;
+  notify();
+}
+
 /** @param {Settings} s */
 async function saveSettings(s) {
-  state.settings = s;
-  await db.setKV('settings', s);
+  await saveMerged('settings', s);
   if (clientId()) drive.loadGis().catch(() => {});
   render();
 }
 
 let syncing = false;
-/** Drive の「家計データ連携」フォルダから新しいファイルを取り込む（ボタンのクリックから呼ぶ）。 */
-async function syncDrive() {
+/** Drive の「家計データ連携」フォルダから新しいファイルを取り込む（ボタンのクリックから呼ぶ）。 @param {boolean} [all]  取り込み済みのファイルも読み直す */
+async function syncDrive(all = false) {
   const id = clientId();
   if (!id) {
     toast('Google の OAuth クライアント ID が未設定です（「データ」画面で設定）', 'error');
@@ -81,8 +115,9 @@ async function syncDrive() {
   try {
     await drive.getToken(id, { save: !!state.settings.driveSave }); // ポップアップを開くため最初に呼ぶ
     toast('Drive を確認しています…');
-    const r = await drive.fetchNewFiles({ folderId: state.settings.driveFolderId, folderName: CONFIG.driveFolderName, seen: state.settings.driveSeen ?? {} });
-    if (r.items.length) await importTexts(r.items);
+    const r = await drive.fetchNewFiles({ folderId: state.settings.driveFolderId, folderName: CONFIG.driveFolderName, seen: all ? {} : state.settings.driveSeen ?? {} });
+    // 読めなかったファイルは、次の取り込みでもう一度試す
+    if (r.items.length) for (const x of await importTexts(r.items)) delete r.seen[x.driveId ?? ''];
     else toast(`新しいファイルはありません（フォルダ内 ${r.total}ファイル）`);
     await saveSettings({ ...state.settings, driveSeen: r.seen, driveSyncedAt: new Date().toISOString() });
     if (state.settings.driveSave) await saveToDrive(true);
@@ -114,6 +149,7 @@ const deviceName = () => (/Android/.test(navigator.userAgent) ? 'Android' : /iPh
 async function setSave(s) {
   state.save = s;
   await db.setKV('driveSave', s);
+  notify();
 }
 
 /** 復元した設定を使う。 @param {import('./core/settings-sync.js').SettingsData} d */
@@ -122,6 +158,7 @@ async function applySettings(d) {
   state.budgets = d.budgets;
   await db.setKV('user', state.user);
   await db.setKV('budgets', state.budgets);
+  notify();
   rebuild();
 }
 
@@ -142,6 +179,7 @@ async function settingsChanged() {
  */
 async function saveToDrive(interactive) {
   if (saving) return;
+  await catchUp();
   if (!drive.canSave()) {
     if (interactive) toast('Drive への保存が許可されていないため、分類などは保存していません（取り込みはできます）', 'error');
     return;
@@ -298,6 +336,13 @@ function rebuild() {
   state.ledger = buildLedger(state.files, state.user);
 }
 
+/** ファイルが変わったあとの計算し直し。明細の表記が変わっていれば、付けてあったメモや分類を新しい明細へ移して保存する。 */
+async function rebuildFiles() {
+  rebuild();
+  const moved = moveRenamed(state.user, state.ledger.renamed);
+  if (moved !== state.user) await saveMerged('user', moved);
+}
+
 /** 未対応の要確認件数（確認済みにしたものを除く）。 */
 function openReviews() {
   const d = state.user.dismissed ?? {};
@@ -319,9 +364,12 @@ function categoryOptions() {
 
 /**
  * ファイルを取り込む（同じ内容のファイルは1度だけ保存）。
- * @param {{name: string, text: string}[]} items
+ * @param {{name: string, text: string, driveId?: string}[]} items
+ * @returns {Promise<{name: string, text: string, driveId?: string}[]>} 読めなかったもの
  */
 async function importTexts(items) {
+  /** @type {{name: string, text: string, driveId?: string}[]} */
+  const failed = [];
   let added = 0;
   let dup = 0;
   /** @type {string[]} */
@@ -336,6 +384,7 @@ async function importTexts(items) {
       parseFile(it.name, it.text); // 形式チェック
     } catch (e) {
       errors.push(e instanceof Error ? e.message : String(e));
+      failed.push(it);
       continue;
     }
     const id = await sha256Hex(it.text);
@@ -350,11 +399,13 @@ async function importTexts(items) {
     added++;
   }
   const before = state.ledger.transactions.length;
-  rebuild();
+  await rebuildFiles();
+  if (added) notify();
   const after = state.ledger.transactions.length;
   if (added || dup) toast(`${added}ファイルを取り込みました${dup ? `（${dup}ファイルは取り込み済み）` : ''}。明細 ${before}件 → ${after}件`);
   for (const e of errors) toast(e, 'error');
   render();
+  return failed;
 }
 
 /** @param {string} text */
@@ -374,11 +425,10 @@ async function restoreBackup(text) {
   }
   try {
     const b = await readBackup(text, password);
-    const ok = await confirmDialog('バックアップから復元', `この端末のデータを、バックアップ（${b.exportedAt.slice(0, 10)} 作成・${b.files.length}ファイル）の内容で置き換えます。`, '置き換える');
+    const ok = await confirmDialog('バックアップから復元', `この端末のデータを、バックアップ（${new Date(b.exportedAt).toLocaleDateString('ja-JP')} 作成・${b.files.length}ファイル）の内容で置き換えます。`, '置き換える');
     if (!ok) return;
-    await db.clearAll();
-    for (const f of b.files) await db.putFile(f);
-    for (const [k, v] of Object.entries(b.kv)) await db.setKV(k, v);
+    await db.replaceAll(b.files, b.kv);
+    notify();
     await load();
     await settingsChanged();
     toast('バックアップから復元しました');
@@ -401,8 +451,7 @@ export function confirmDialog(title, message, okLabel) {
 
 /** @param {AppUser} u */
 async function saveUser(u) {
-  state.user = u;
-  await db.setKV('user', u);
+  await saveMerged('user', u);
   rebuild();
   await settingsChanged();
   render();
@@ -410,8 +459,7 @@ async function saveUser(u) {
 
 /** @param {Record<string, number>} b */
 async function saveBudgets(b) {
-  state.budgets = b;
-  await db.setKV('budgets', b);
+  await saveMerged('budgets', b);
   await settingsChanged();
   render();
 }
@@ -420,23 +468,31 @@ async function saveBudgets(b) {
 async function removeFile(id) {
   await db.deleteFile(id);
   state.files = state.files.filter((f) => f.id !== id);
-  rebuild();
+  notify();
+  await rebuildFiles();
   render();
 }
 
 async function clearEverything() {
   await db.clearAll();
+  notify();
   await load();
 }
 
-async function load() {
-  state.files = await db.listFiles();
+/** 保存してある内容を読み込む。 @param {boolean} [draw] 画面も描き直すか */
+async function load(draw = true) {
+  // 変わっていないファイルは前のものを使い、読み直しを避ける
+  const had = new Map(state.files.map((f) => [f.id, f]));
+  state.files = (await db.listFiles()).map((f) => {
+    const x = had.get(f.id);
+    return x && x.name === f.name && x.seq === f.seq && x.importedAt === f.importedAt ? x : f;
+  });
   state.user = { ...emptyUserState(), dismissed: {}, ...((await db.getKV('user')) ?? {}) };
   state.budgets = (await db.getKV('budgets')) ?? {};
   state.settings = (await db.getKV('settings')) ?? {};
   state.save = (await db.getKV('driveSave')) ?? {};
-  rebuild();
-  render();
+  await rebuildFiles();
+  if (draw) render();
 }
 
 /** 現在のルートとクエリ。 */
@@ -562,10 +618,16 @@ async function main() {
   }
   await load();
   if (clientId()) drive.loadGis().catch(() => {}); // クリック時にすぐポップアップを開けるよう先に読み込む
-  const shared = await db.drainInbox();
+  const shared = await db.readInbox();
   if (shared.length) {
-    await importTexts(shared);
-    go('data');
+    // 別のサイトからも送り込めるため、本人が確かめてから取り込む
+    const names = shared.slice(0, 5).map((f) => `「${String(f.name).slice(0, 60)}」`).join('');
+    const ok = await confirmDialog('共有されたファイルを取り込みますか？', `${names}${shared.length > 5 ? `ほか${shared.length - 5}件` : ''}　自分で共有した覚えがなければ、取り込まないでください。`, '取り込む');
+    await db.clearInbox();
+    if (ok) {
+      await importTexts(shared);
+      go('data');
+    }
   }
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('Service Worker を登録できません', e));

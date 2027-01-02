@@ -75,13 +75,24 @@ export function isEncryptedBackup(text) {
 export async function readBackup(text, password) {
   const o = JSON.parse(text);
   if (o?.format !== MAGIC) throw new Error('バックアップファイルではありません');
-  if (!o.encrypted) return o;
+  if (!o.encrypted) return checkBackup(o);
   if (!password) throw new Error('パスワードが必要です');
   const key = await deriveKey(password, unb64(o.salt), o.iterations);
+  let inner;
   try {
     const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, key, unb64(o.data));
-    return JSON.parse(new TextDecoder().decode(plain));
+    inner = JSON.parse(new TextDecoder().decode(plain));
   } catch {
     throw new Error('パスワードが違うか、ファイルが壊れています');
   }
+  return checkBackup(inner);
+}
+
+/** 復元で今のデータを置き換える前に、中身がそろっているか確かめる。 @param {any} o @returns {Backup} */
+function checkBackup(o) {
+  const map = (/** @type {any} */ v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const file = (/** @type {any} */ f) => map(f) && typeof f.id === 'string' && !!f.id && typeof f.name === 'string' && typeof f.text === 'string' && Number.isFinite(f.seq);
+  const kv = (/** @type {any} */ v) => v === undefined || map(v);
+  if (!map(o) || !Array.isArray(o.files) || !o.files.every(file) || !map(o.kv) || !kv(o.kv.user) || !kv(o.kv.budgets) || !kv(o.kv.settings)) throw new Error('バックアップの中身が壊れているため、復元しませんでした（今のデータはそのままです）');
+  return { ...o, exportedAt: String(o.exportedAt ?? '') };
 }

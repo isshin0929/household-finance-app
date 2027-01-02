@@ -7,7 +7,7 @@ import { cardPayments, selfTransferPairs } from './transfers.js';
 import { parseFile, splitPaymentMethod } from './parse.js';
 import { amazonUncategorized, matchAmazon } from './amazon.js';
 import { POINT_CAT, TRANSFER_CAT, UNCATEGORIZED, dictKeysFor, learnKeyFor, lookupDict, ruleCategory } from './categorize.js';
-import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
+import { addMonths, chainName, dayDiff, monthOf, normText, settledName } from './util.js';
 
 /**
  * @typedef {import('./parse.js').MfTransaction} MfTransaction
@@ -101,6 +101,7 @@ import { addMonths, chainName, dayDiff, monthOf, normText } from './util.js';
  * @property {{mf: {from: string, to: string}|null, paypayMonths: Set<string>}} coverage
  * @property {Set<string>} newAccounts  本人が「新しく作った」と答えた口座
  * @property {{file: StoredFile, kind: string, count: number, error?: string}[]} files
+ * @property {Map<string, string>} renamed  表記が変わる前の明細ID → 今の明細ID
  */
 
 export const RTK_PATTERN = /RTK\s*ペイペイ/i;
@@ -152,6 +153,8 @@ export function applyOrder(files) {
  * @param {(r: T) => string} [opt.dateOf]
  * @param {(r: T) => string} [opt.groupOf] 口座（snapshot で消えた行の判定用）
  * @param {(r: T) => string} [opt.describe]
+ * @param {(r: T) => string} [opt.nameOf] 粗いキーが同じ行が複数あるとき、どれとどれが同じ行かを決める名前
+ * @param {(oldKey: string, newKey: string, count: number) => void} [opt.onRename] 置き換えたキーと、引き継げる件数
  * @param {(a: T, b: T) => boolean} [opt.same]
  * @param {LogEntry[]} [opt.log]
  * @returns {{key: string, index: number, record: T, fileId: string}[]}
@@ -195,13 +198,28 @@ export function mergeMultiset(files, keyOf, opt = {}) {
         newByLoose.set(lk, [...(newByLoose.get(lk) ?? []), k]);
       }
       for (const [lk, oldKeys] of missingByLoose) {
-        const newKeys = newByLoose.get(lk);
-        if (oldKeys.length === 1 && newKeys?.length === 1) {
-          const old = merged.get(oldKeys[0]);
-          merged.delete(oldKeys[0]);
+        const newKeys = newByLoose.get(lk) ?? [];
+        /** @type {[string, string][]} */
+        let pairs = [];
+        if (oldKeys.length === 1 && newKeys.length === 1) pairs = [[oldKeys[0], newKeys[0]]];
+        else if (opt.nameOf) {
+          // 同じ日・同じ額の行が複数あるときは、名前から1つに決まるものだけ
+          const nameOf = opt.nameOf;
+          const olds = oldKeys.map((k) => ({ k, n: nameOf(/** @type {any} */ (merged.get(k)).records[0]) }));
+          const news = newKeys.map((k) => ({ k, n: nameOf(/** @type {T[]} */ (groups.get(k))[0]) }));
+          for (const o of olds) {
+            const hit = news.filter((x) => x.n === o.n);
+            if (hit.length === 1 && olds.filter((x) => x.n === o.n).length === 1) pairs.push([o.k, hit[0].k]);
+          }
+        }
+        for (const [oldKey, newKey] of pairs) {
+          const old = /** @type {{records: T[]}} */ (merged.get(oldKey));
+          const now = /** @type {T[]} */ (groups.get(newKey));
+          merged.delete(oldKey);
+          opt.onRename?.(oldKey, newKey, Math.min(old.records.length, now.length));
           opt.log?.push({
             at: f.fileId,
-            message: `表記の変更を検出し、後から取り込んだ内容で置き換えました: 「${opt.describe?.(/** @type {any} */ (old).records[0]) ?? oldKeys[0]}」→「${opt.describe?.(/** @type {T[]} */ (groups.get(newKeys[0]))[0]) ?? newKeys[0]}」`,
+            message: `表記の変更を検出し、後から取り込んだ内容で置き換えました: 「${opt.describe?.(old.records[0]) ?? oldKey}」→「${opt.describe?.(now[0]) ?? newKey}」`,
           });
         }
       }
@@ -273,14 +291,18 @@ function shortHash(key) {
  */
 export const EXCLUDED_ASSET_CATEGORIES = ['住宅ローン', '確定拠出年金'];
 
-/**
- * 台帳を構築する。
- * @param {StoredFile[]} storedFiles
- * @param {UserState} user
- * @returns {Ledger}
- */
-export function buildLedger(storedFiles, user) {
-  const u = { ...emptyUserState(), ...user };
+/** 前回読んだファイルと結果。分類などを直すたびに全ファイルを読み直さないためのもの @type {{files: StoredFile[], out: ReturnType<typeof mergeFiles>} | null} */
+let lastRead = null;
+/** ファイルの並びが前回と同じなら、前回の結果を使う。 @param {StoredFile[]} files */
+function readFiles(files) {
+  if (lastRead && lastRead.files.length === files.length && lastRead.files.every((f, i) => f === files[i])) return lastRead.out;
+  const out = mergeFiles(files);
+  lastRead = { files: [...files], out };
+  return out;
+}
+
+/** ファイルを読み、重複を除いた明細・残高にまとめる（手動の修正には関わらない部分。結果は書き換えないこと）。 @param {StoredFile[]} storedFiles */
+function mergeFiles(storedFiles) {
   /** @type {LogEntry[]} */
   const log = [];
   const files = applyOrder(storedFiles);
@@ -320,10 +342,9 @@ export function buildLedger(storedFiles, user) {
     }
   }
 
-  /** @type {Tx[]} */
-  const txs = [];
-
   // ---- MF 明細 ----
+  /** @type {Map<string, string>} 表記が変わる前のキー|番号 → 今のキー|番号 */
+  const renamedKeys = new Map();
   const undated = mfTxFiles.filter((f) => !f.daily);
   const mfFiles = mfTxFiles.map((f) => {
     if (!f.daily) return f;
@@ -343,17 +364,23 @@ export function buildLedger(storedFiles, user) {
     dateOf: (t) => t.date,
     groupOf: (t) => normText(t.account?.name || t.account?.institution_name),
     describe: (t) => `${t.date} ${t.description} ¥${t.amount}`,
+    nameOf: (t) => settledName(normText(t.description)).toLowerCase(),
+    onRename: (a, b, n) => {
+      for (let i = 0; i < n; i++) renamedKeys.set(mfId(a, i), mfId(b, i));
+    },
     same: (a, b) => a.category === b.category && a.subcategory === b.subcategory,
     log,
   });
+  /** @type {Tx[]} */
+  const mfTxs = [];
   let mfFrom = '';
   let mfTo = '';
   for (const { key, index, record: t, fileId } of mfMerged) {
     if (!mfFrom || t.date < mfFrom) mfFrom = t.date;
     if (!mfTo || t.date > mfTo) mfTo = t.date;
     const desc = normText(t.description);
-    txs.push({
-      id: `mf:${shortHash(key)}:${index}`,
+    mfTxs.push({
+      id: mfId(key, index),
       source: 'mf',
       date: t.date,
       amount: t.type === 'expense' ? -Math.abs(t.amount) : Math.abs(t.amount),
@@ -379,13 +406,72 @@ export function buildLedger(storedFiles, user) {
     same: (a, b) => a.out === b.out && a.in === b.in && a.method === b.method,
     log,
   });
-  /** @type {Tx[]} */
-  const ppTxs = [];
-  for (const { key, index, record: r, fileId } of ppMerged) {
-    const tx = paypayTx(r, `pp:${shortHash(key)}:${index}`, fileId);
-    ppTxs.push(tx);
-    txs.push(tx);
+  const ppTxs = ppMerged.map(({ key, index, record: r, fileId }) => paypayTx(r, `pp:${shortHash(key)}:${index}`, fileId));
+  // 何度か表記が変わった行は、最後の明細IDまでたどる
+  /** @type {Map<string, string>} */
+  const renamed = new Map();
+  for (const id of renamedKeys.keys()) {
+    let to = id;
+    for (const seen = new Set(); renamedKeys.has(to) && !seen.has(to); ) {
+      seen.add(to);
+      to = /** @type {string} */ (renamedKeys.get(to));
+    }
+    if (to !== id) renamed.set(id, to);
   }
+  return { mfTxs, ppTxs, mfFrom, mfTo, fetchedTo, balanceByDate, summaryByMonth, holdings, paypayMonths, fileInfo, log, renamed };
+}
+
+/** @param {string} key @param {number} index */
+const mfId = (key, index) => `mf:${shortHash(key)}:${index}`;
+
+/** 明細IDで覚えている項目 */
+const ID_MAPS = /** @type {const} */ (['overrides', 'kindOverrides', 'memos', 'oneOffs', 'endedCosts']);
+/**
+ * 表記が変わって明細IDが変わった行へ、メモ・分類・印などを移す（変わるものがなければ同じものを返す）。
+ * @template {UserState & {dismissed?: Record<string, true>}} U @param {U} user @param {Map<string, string>} renamed @returns {U}
+ */
+export function moveRenamed(user, renamed) {
+  if (!renamed.size) return user;
+  /** @type {any} */
+  let next = user;
+  /** @param {string} k @param {(key: string) => string|undefined} to */
+  const moveKeys = (k, to) => {
+    const src = /** @type {any} */ (user)[k] ?? {};
+    for (const key of Object.keys(src)) {
+      const now = to(key);
+      if (!now) continue;
+      if (next === user) next = { ...user };
+      if (next[k] === src) next[k] = { ...src };
+      // 新しい行にもう付いていれば、そちらを残す
+      if (!(now in next[k])) next[k][now] = src[key];
+      delete next[k][key];
+    }
+  };
+  for (const k of ID_MAPS) moveKeys(k, (id) => renamed.get(id));
+  moveKeys('dismissed', (key) => {
+    const i = key.indexOf(':');
+    const now = renamed.get(key.slice(i + 1));
+    return now && `${key.slice(0, i)}:${now}`;
+  });
+  if ((user.links ?? []).some((l) => renamed.has(l.mfId))) next = { ...next, links: user.links.map((l) => ({ ...l, mfId: renamed.get(l.mfId) ?? l.mfId })) };
+  const done = Object.entries(user.planDone ?? {});
+  if (done.some(([, id]) => renamed.has(id))) next = { ...next, planDone: Object.fromEntries(done.map(([k, id]) => [k, renamed.get(id) ?? id])) };
+  return next;
+}
+
+/**
+ * 台帳を構築する。
+ * @param {StoredFile[]} storedFiles
+ * @param {UserState} user
+ * @returns {Ledger}
+ */
+export function buildLedger(storedFiles, user) {
+  const R = readFiles(storedFiles);
+  const { mfFrom, mfTo, fetchedTo, balanceByDate, summaryByMonth, holdings, paypayMonths, fileInfo, log, renamed } = R;
+  const u = { ...emptyUserState(), ...moveRenamed(user, renamed) };
+  // 分類や振替の判定で書き換えるので、毎回写しを作る
+  const ppTxs = R.ppTxs.map((t) => ({ ...t }));
+  const txs = [...R.mfTxs.map((t) => ({ ...t })), ...ppTxs];
 
   const byId = new Map(txs.map((t) => [t.id, t]));
   /** @type {ReviewItem[]} */
@@ -592,6 +678,7 @@ export function buildLedger(storedFiles, user) {
     coverage: { mf: mfFrom ? { from: mfFrom, to: fetchedTo } : null, paypayMonths },
     newAccounts: new Set(Object.keys(u.newAccounts ?? {})),
     files: fileInfo,
+    renamed,
   };
 }
 

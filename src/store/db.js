@@ -66,11 +66,57 @@ export function setKV(key, value) {
   return run('kv', 'readwrite', (s) => s.put(value, key));
 }
 
-/** 共有メニュー経由で受け取ったファイルを取り出して空にする。 @returns {Promise<{name: string, text: string}[]>} */
-export async function drainInbox() {
-  const items = /** @type {{name: string, text: string}[]} */ (await run('inbox', 'readonly', (s) => s.getAll()));
-  if (items.length) await run('inbox', 'readwrite', (s) => s.clear());
-  return items;
+/**
+ * 保存されている値を読み、作り直した値を書く（読み書きの間に別の画面の保存が割り込まない）。
+ * @template T @param {string} key @param {(saved: any) => T} fn @returns {Promise<T>}
+ */
+export async function updateKV(key, fn) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('kv', 'readwrite');
+    const s = tx.objectStore('kv');
+    /** @type {T} */
+    let next;
+    const r = s.get(key);
+    r.onsuccess = () => {
+      next = fn(r.result);
+      s.put(next, key);
+    };
+    tx.oncomplete = () => resolve(next);
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  });
+}
+
+/** 共有メニュー経由で受け取ったファイル。 @returns {Promise<{name: string, text: string}[]>} */
+export function readInbox() {
+  return run('inbox', 'readonly', (s) => s.getAll());
+}
+export function clearInbox() {
+  return run('inbox', 'readwrite', (s) => s.clear());
+}
+
+/**
+ * ファイルと設定をまとめて置き換える。途中で失敗したら何も変わらない。
+ * @param {import('../core/ledger.js').StoredFile[]} files @param {Record<string, unknown>} kv
+ */
+export async function replaceAll(files, kv) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['files', 'kv'], 'readwrite');
+    tx.oncomplete = () => resolve(undefined);
+    tx.onerror = tx.onabort = () => reject(tx.error ?? new Error('保存できませんでした'));
+    try {
+      const f = tx.objectStore('files');
+      const k = tx.objectStore('kv');
+      f.clear();
+      k.clear();
+      for (const x of files) f.put(x);
+      for (const [key, v] of Object.entries(kv)) k.put(v, key);
+    } catch (e) {
+      tx.abort();
+      reject(e);
+    }
+  });
 }
 
 /** 全データ削除。 */

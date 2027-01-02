@@ -71,8 +71,8 @@ test('明細からサブスクの下書きを作る：月払いと年払い、�
   assert.deepEqual([b.amount, b.cycle, b.month], [12500, 'year', '04']);
   assert.equal(subFrom(at('2030-05-05'), t).cycle, 'month');
   const u = { subs: { x: { ...a, name: '動画' } } };
-  assert.equal(subOf(u, at('2030-01-10'))[0], 'x');
-  assert.equal(subOf(u, at('2030-04-03')), null);
+  assert.equal(subOf(u, at('2030-01-10'), t)[0], 'x');
+  assert.equal(subOf(u, at('2030-04-03'), t), null);
 });
 
 test('サブスクとローンは設定と一緒に保存される', () => {

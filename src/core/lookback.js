@@ -383,7 +383,7 @@ const ENDED_MIN = 30000;
  */
 export function blackPace(L, txs, ended = {}, plans = {}) {
   const last = lastFullMonth(L);
-  if (!last) return null;
+  if (!last || !txs.length) return null;
   const n = Number(last.slice(5));
   const next = n >= 11;
   const target = String(Number(last.slice(0, 4)) + (next ? 1 : 0));
