@@ -1,11 +1,12 @@
 // @ts-check
 /** サブスクとローンの登録（DOM 非依存、純関数）。金額は登録した値を正とし、明細は確認のためだけに使う。 */
 import { expenseOf, isCashflow } from './analytics.js';
+import { houseOf } from './house.js';
 import { addMonths, chainName, monthOf, normText } from './util.js';
 
 /** @typedef {import('./ledger.js').Tx} Tx */
 /** @typedef {{name: string, amount: number, cycle: 'month'|'year', month?: string, match?: string}} Sub  month＝年払いの更新月（01〜12）、match＝明細の名前 */
-/** @typedef {{name: string, amount: number, end?: string, bonus?: number, bonusMonths?: string[], payer?: string}} Loan  end＝最後に払う月、bonus＝賞与月に足す額、payer＝引き落としの明細（fixedKeyOf） */
+/** @typedef {{name: string, amount: number, end?: string, bonus?: number, bonusMonths?: string[], payer?: string, house?: import('./house.js').House, change?: {from: string, amount: number, bonus?: number}}} Loan  end＝最後に払う月、bonus＝賞与月に足す額、payer＝引き落としの明細（fixedKeyOf）、house＝住宅ローンの残高と金利、change＝from の月より前に払っていた額 */
 /** @typedef {{subs?: Record<string, any>, loans?: Record<string, any>}} State */
 
 const YM = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -111,8 +112,15 @@ export function subCandidates(u, txs, today, rejected = () => false) {
   return out.sort((a, b) => b.sub.amount * (b.sub.cycle === 'month' ? 12 : 1) - a.sub.amount * (a.sub.cycle === 'month' ? 12 : 1));
 }
 
+/** 返済額と終わる月（2本立ての住宅ローンは1本ずつ）。 @param {Loan} l @returns {{amount: number, bonus: number, end?: string}[]} */
+const pieces = (l) => houseOf(l.house)?.parts.map((p) => ({ amount: p.pay, bonus: p.bonus ?? 0, end: p.end })) ?? [{ amount: l.amount, bonus: l.bonus ?? 0, end: l.end }];
 /** その月に払う額。 @param {Loan} l @param {string} ym */
-const loanIn = (l, ym) => (l.end && ym > l.end ? 0 : l.amount + (l.bonusMonths?.includes(ym.slice(5)) ? (l.bonus ?? 0) : 0));
+function loanIn(l, ym) {
+  const extra = l.bonusMonths?.includes(ym.slice(5)) ? 1 : 0;
+  const c = l.change;
+  if (c && YM.test(c.from) && Number.isFinite(c.amount) && ym < c.from) return c.amount + extra * (c.bonus ?? 0);
+  return pieces(l).reduce((a, p) => a + (p.end && ym > p.end ? 0 : p.amount + extra * p.bonus), 0);
+}
 
 /** 残りの回数と合計。今月分をもう払っていれば来月から数える。 @param {Loan} l @param {Tx[]} txs @param {string} today @param {(t: Tx) => string} keyOf */
 export function loanLeft(l, txs, today, keyOf) {
@@ -133,24 +141,27 @@ export function loanRelief(u, today) {
   /** @type {Map<string, {names: string[], amount: number}>} */
   const m = new Map();
   for (const [, l] of loanList(u)) {
-    if (!l.end || l.end < monthOf(today)) continue;
-    const k = addMonths(l.end, 1);
-    const x = m.get(k) ?? { names: [], amount: 0 };
-    x.names.push(l.name);
-    x.amount += l.amount;
-    m.set(k, x);
+    for (const p of pieces(l)) {
+      if (!p.end || p.end < monthOf(today)) continue;
+      const k = addMonths(p.end, 1);
+      const x = m.get(k) ?? { names: [], amount: 0 };
+      const name = l.end && p.end < l.end ? `${l.name}の1本` : l.name;
+      if (!x.names.includes(name)) x.names.push(name);
+      x.amount += p.amount;
+      m.set(k, x);
+    }
   }
   let sum = 0;
   return [...m].sort(([a], [b]) => (a < b ? -1 : 1)).map(([month, x]) => ({ month, ...x, sum: (sum += x.amount) }));
 }
 
-/** 目標の年の、まだそろっていない月のうち、ローンが終わって前の年より減る額。 @param {State} u @param {string} target @param {number} months */
-export function loanEffect(u, target, months) {
+/** 目標の年の from〜to 月に払うローンが、前の年の同じ月より減る額（返済額が上がればマイナス）。 @param {State} u @param {string} target @param {number} from @param {number} to */
+export function loanEffect(u, target, from, to) {
   let v = 0;
   for (const [, l] of loanList(u)) {
-    for (let i = months + 1; i <= 12; i++) {
+    for (let i = from; i <= to; i++) {
       const m = `${target}-${String(i).padStart(2, '0')}`;
-      if (l.end && m > l.end) v += loanIn(l, addMonths(m, -12));
+      v += loanIn(l, addMonths(m, -12)) - loanIn(l, m);
     }
   }
   return v;

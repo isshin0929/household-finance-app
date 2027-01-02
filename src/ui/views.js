@@ -13,6 +13,7 @@ import { withCategoryEdit, withStoreCategory } from '../core/ledger.js';
 import { toCsv } from '../core/csv.js';
 import { aiPeriod, aiReport } from '../core/ai-export.js';
 import * as LB from '../core/lookback.js';
+import { houseOf, housePeak, reviewMonths, simulateHouse } from '../core/house.js';
 import { loanLeft, loanList, loanRelief, subCandidates, subKey, subStatus, subTotals } from '../core/subs.js';
 import { planList, planMonths, planReserve } from '../core/plans.js';
 import { storeGenre, storeIndex, storeKey, storeRanking, storeTx } from '../core/stores.js';
@@ -309,7 +310,7 @@ function paceCard(p) {
       : null,
     p.months ? h('p', { class: 'lead' }, ok ? `${now}、黒字に届きます。` : `${now}、年間${signedMan(p.forecast)}万円です。`) : null,
     Math.abs(big) >= 500 ? h('p', { class: 'hint' }, `大きな支払いが${p.baseLabel}より${man(big)}万円${big > 0 ? '少ない' : '多い'}予定を反映しています。`) : null,
-    p.loanShift >= 500 ? h('p', { class: 'hint' }, `ローンが終わって${man(p.loanShift)}万円減る分を反映しています。`) : null,
+    Math.abs(p.loanShift) >= 500 ? h('p', { class: 'hint' }, `ローンの支払いが${man(Math.abs(p.loanShift))}万円${p.loanShift > 0 ? '減る' : '増える'}分を反映しています。`) : null,
   );
 }
 
@@ -2332,7 +2333,7 @@ function loansView(ctx) {
       { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', null, '登録したローン'), h('button', { class: 'small', onclick: () => loanSheet(ctx) }, '追加')),
       list.length
-        ? h('ul', { class: 'plan-list' }, list.map((x) => entryRow(x.loan.name, h('small', null, !x.loan.end ? '終わる月は未登録' : x.left?.count ? `${monthName(x.loan.end)}まで・残り${x.left.count}回・${man(x.left.total)}万円` : `${monthName(x.loan.end)}に終わりました`), formatYen(x.loan.amount), () => loanSheet(ctx, x.id, x.loan))))
+        ? h('ul', { class: 'plan-list' }, list.map((x) => entryRow(x.loan.name, h('small', null, !x.loan.end ? '終わる月は未登録' : x.left?.count ? `${monthName(x.loan.end)}まで・残り${x.left.count}回・${man(x.left.total)}万円` : `${monthName(x.loan.end)}に終わりました`), formatYen(x.loan.amount), () => (houseOf(x.loan.house) ? ctx.go('fixed', { v: 'loans', id: x.id }) : loanSheet(ctx, x.id, x.loan)))))
         : h('p', { class: 'hint' }, rest.length ? '下の引き落としから選ぶか、「追加」で登録してください。' : '「追加」で登録してください。'),
     ),
     rest.length
@@ -2389,9 +2390,159 @@ function loanSheet(ctx, id, item) {
       h('label', { class: 'field' }, '引き落としの明細', payer),
       error,
       h('div', { class: 'actions sheet-actions' }, h('button', { class: 'button primary', type: 'submit' }, '保存')),
-      id ? h('div', { class: 'plan-more' }, h('button', { type: 'button', class: 'danger', onclick: () => { const loans = { ...(u.loans ?? {}) }; delete loans[id]; save(loans); } }, '削除')) : null,
+      id && item
+        ? h(
+            'div',
+            { class: 'plan-more' },
+            h('button', { type: 'button', onclick: () => { close(); houseSheet(ctx, id, item); } }, '変動金利の住宅ローンにする'),
+            h('button', { type: 'button', class: 'danger', onclick: () => { const loans = { ...(u.loans ?? {}) }; delete loans[id]; save(loans); } }, '削除'),
+          )
+        : null,
     );
   });
+}
+
+/** 住宅ローンの残高・金利・返済額の登録。毎月の額と終わる月は、ここの値から決まる。 @param {Ctx} ctx @param {string} id @param {import('../core/subs.js').Loan} item */
+function houseSheet(ctx, id, item) {
+  const u = ctx.state.user;
+  const old = houseOf(item.house);
+  const now = monthOf(localToday());
+  const text = (/** @type {number|undefined} */ v, placeholder = '') => /** @type {HTMLInputElement} */ (h('input', { type: 'text', inputmode: 'numeric', value: v ? v.toLocaleString('ja-JP') : '', placeholder }));
+  /** 年と月の選択。 @param {string} label @param {string|undefined} cur @param {number} from @param {number} n */
+  const ym = (label, cur, from, n) => {
+    const sel = (/** @type {number} */ a, /** @type {number} */ k, /** @type {string} */ unit, /** @type {number} */ v) => /** @type {HTMLSelectElement} */ (h('select', { 'aria-label': `${label}（${unit}）` }, Array.from({ length: k }, (_, i) => a + i).map((x) => h('option', { value: String(x), selected: x === v }, `${x}${unit}`))));
+    const c = cur ?? now;
+    const first = Math.min(from, Number(c.slice(0, 4)));
+    const y = sel(first, n, '年', Number(c.slice(0, 4)));
+    const m = sel(1, 12, '月', Number(c.slice(5)));
+    return { el: h('div', { class: 'field' }, label, h('div', { class: 'two-col' }, y, m)), get: () => `${y.value}-${m.value.padStart(2, '0')}` };
+  };
+  const Y = Number(now.slice(0, 4));
+  const asOf0 = old?.asOf ?? addMonths(now, -1);
+  const name = /** @type {HTMLInputElement} */ (h('input', { type: 'text', value: item.name, maxlength: '30' }));
+  const rate = /** @type {HTMLInputElement} */ (h('input', { type: 'text', inputmode: 'decimal', value: old ? String(old.rate) : '', placeholder: '例：1.5' }));
+  const asOf = ym('残高はどの月の返済後か', asOf0, Y - 1, 42);
+  const review = ym('次に返済額を見直す月', old?.review ?? addMonths(asOf0, 61), Y, 12);
+  const parts = [0, 1].map((i) => {
+    const p = old?.parts[i];
+    const first = !i && !old;
+    const f = { balance: text(p?.balance), pay: text(p?.pay ?? (first ? item.amount : undefined)), bonusBalance: text(p?.bonusBalance, 'なければ空欄'), bonus: text(p?.bonus ?? (first ? item.bonus : undefined), 'なければ空欄'), end: ym('満期', p?.end ?? item.end ?? addMonths(now, 240), Y, 51) };
+    const body = [h('label', { class: 'field' }, '残高（毎月の分）', f.balance), h('label', { class: 'field' }, '毎月の返済額', f.pay), h('label', { class: 'field' }, '残高（賞与の分）', f.bonusBalance), h('label', { class: 'field' }, '賞与月に足す額', f.bonus), f.end.el];
+    return { f, el: h('details', { class: 'table-toggle', open: !i || !!p }, h('summary', null, i ? '2本目（あれば）' : '1本目'), h('div', { class: 'plan-form' }, body)) };
+  });
+  const before = { from: ym('変わった月', item.change?.from ?? addMonths(asOf0, 1), Y - 1, 12), amount: text(item.change?.amount, '変わっていなければ空欄'), bonus: text(item.change?.bonus, 'なければ空欄') };
+  const error = h('p', { class: 'error', role: 'alert' });
+  sheet('住宅ローンの登録', (close) => {
+    const save = (/** @type {Record<string, any>} */ loans) => { close(); return ctx.saveUser({ ...u, loans }); };
+    return h(
+      'form',
+      {
+        class: 'plan-form',
+        onsubmit: (/** @type {Event} */ e) => {
+          e.preventDefault();
+          const opt = (/** @type {HTMLInputElement} */ x) => (x.value.trim() ? yenOf(x.value) : undefined);
+          if (!name.value.trim()) { error.textContent = '名前を入れてください'; return; }
+          const used = parts.filter(({ f }, i) => !i || [f.balance, f.pay, f.bonusBalance, f.bonus].some((x) => x.value.trim()));
+          const pct = rate.value.normalize('NFKC').replace(/[%\s]/g, '');
+          const house = houseOf({
+            rate: /^\d+(\.\d+)?$/.test(pct) ? Number(pct) : NaN, asOf: asOf.get(), review: review.get(),
+            parts: used.map(({ f }) => ({ balance: opt(f.balance), pay: opt(f.pay), ...(opt(f.bonus) || opt(f.bonusBalance) ? { bonusBalance: opt(f.bonusBalance) ?? NaN, bonus: opt(f.bonus) ?? NaN } : {}), end: f.end.get() })),
+          });
+          const was = opt(before.amount);
+          const wasBonus = opt(before.bonus);
+          if (!house || Number.isNaN(was) || Number.isNaN(wasBonus)) { error.textContent = '金利・残高・返済額と、月の順番を確かめてください'; return; }
+          const bonus = house.parts.reduce((a, p) => a + (p.bonus ?? 0), 0);
+          const { bonus: _b, change: _c, ...rest } = item;
+          save({ ...(u.loans ?? {}), [id]: {
+            ...rest, name: name.value.trim(), house,
+            amount: house.parts.reduce((a, p) => a + p.pay, 0),
+            end: house.parts.reduce((a, p) => (p.end > a ? p.end : a), ''),
+            ...(bonus || wasBonus ? { bonusMonths: item.bonusMonths ?? ['06', '12'] } : {}),
+            ...(bonus ? { bonus } : {}),
+            ...(was ? { change: { from: before.from.get(), amount: was, ...(wasBonus ? { bonus: wasBonus } : {}) } } : {}),
+          } });
+        },
+      },
+      h('label', { class: 'field' }, '名前', name),
+      h('label', { class: 'field' }, '今の金利（年%）', rate),
+      asOf.el,
+      parts.map((p) => p.el),
+      review.el,
+      h('details', { class: 'table-toggle', open: !!item.change }, h('summary', null, '返済額が変わったとき'), h('div', { class: 'plan-form' }, before.from.el, h('label', { class: 'field' }, '前の返済額（毎月の合計）', before.amount), h('label', { class: 'field' }, '前の賞与月に足す額', before.bonus))),
+      error,
+      h('div', { class: 'actions sheet-actions' }, h('button', { class: 'button primary', type: 'submit' }, '保存')),
+      old ? h('div', { class: 'plan-more' }, h('button', { type: 'button', class: 'danger', onclick: () => { const loans = { ...(u.loans ?? {}) }; delete loans[id]; save(loans); } }, '削除')) : null,
+    );
+  });
+}
+
+/** 試算の金利（見直しごとに足す%）。画面を開いている間だけ覚える @type {{kind: string, rates: number[]}} */
+let houseCase = { kind: 'up', rates: [] };
+/** @type {[string, string, (i: number) => number][]} */
+const HOUSE_CASES = [['same', '今のまま', () => 0], ['up', '少しずつ', (i) => (i + 1) * 0.5], ['1', '+1%', () => 1], ['2', '+2%', () => 2]];
+
+/** 変動金利の住宅ローンの試算。 @param {Ctx} ctx @param {string} id @param {import('../core/subs.js').Loan} loan @param {import('../core/house.js').House} house */
+function houseView(ctx, id, loan, house) {
+  const reviews = reviewMonths(house);
+  const ratesOf = (/** @type {string} */ kind) => reviews.map((_, i) => Math.round((house.rate + (HOUSE_CASES.find(([k]) => k === kind)?.[2](i) ?? 0)) * 1000) / 1000);
+  if (houseCase.kind !== 'own' || houseCase.rates.length !== reviews.length) houseCase = { kind: houseCase.kind === 'own' ? 'up' : houseCase.kind, rates: [] };
+  let rates = houseCase.kind === 'own' ? houseCase.rates : ratesOf(houseCase.kind);
+  const base = simulateHouse(house, ratesOf('same'), loan.bonusMonths);
+  const others = { loans: Object.fromEntries(Object.entries(ctx.state.user.loans ?? {}).filter(([k]) => k !== id)) };
+  const relief = loanRelief(others, localToday());
+  const year = (/** @type {string} */ m) => `${m.slice(0, 4)}年`;
+  const out = h('div', { class: 'stack' });
+  const inputs = reviews.map((m, i) => /** @type {HTMLInputElement} */ (h('input', { type: 'text', inputmode: 'decimal', 'aria-label': `${year(m)}からの金利（%）`, oninput: () => {
+    const v = inputs.map((x) => Number(x.value.normalize('NFKC').trim() || NaN));
+    if (v.some((x) => !(x >= 0 && x <= 20))) return;
+    rates = v;
+    houseCase = { kind: 'own', rates };
+    draw();
+  } })));
+  const fill = () => inputs.forEach((x, i) => { x.value = String(rates[i]); });
+  const buttons = HOUSE_CASES.map(([k, label]) => h('button', { onclick: () => { houseCase = { kind: k, rates: [] }; rates = ratesOf(k); fill(); draw(); } }, label));
+  const draw = () => {
+    buttons.forEach((b, i) => { const on = HOUSE_CASES[i][0] === houseCase.kind; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+    const s = simulateHouse(house, rates, loan.bonusMonths);
+    const peak = housePeak(s);
+    const now = s.steps[0];
+    const top = Math.max(...s.steps.map((x) => x.pay));
+    const up = peak && Math.abs(peak.pay) > 100 ? peak : null;
+    const light = up ? (relief.filter((x) => x.month <= up.month).at(-1)?.sum ?? 0) : 0;
+    const sign = (/** @type {number} */ v) => `${v < 0 ? '−' : '+'}${formatYen(Math.abs(v))}`;
+    const diff = s.interest - base.interest;
+    out.replaceChildren(
+      h('section', { class: 'card house-result', 'aria-live': 'polite' },
+        h('p', { class: 'kicker' }, up ? `${year(up.month)}からの返済` : 'これからの返済'),
+        up ? h('p', { class: 'big-number' }, h('small', null, '月'), sign(up.pay)) : h('h2', null, '今とほぼ同じ'),
+        up ? h('p', { class: 'hint' }, `年 ${signedMan(up.year)}万円`) : null,
+        h('ul', { class: 'house-bars' }, s.steps.map((x) =>
+          h('li', null,
+            h('span', null, year(x.month), h('small', null, `${x.rate}%`)),
+            h('span', { class: 'house-track', 'aria-hidden': 'true' }, h('i', { style: { width: `${(Math.min(x.pay, now.pay) / top) * 100}%` } }), x.pay > now.pay + 100 ? h('i', { class: 'more-part', style: { width: `${((x.pay - now.pay) / top) * 100}%` } }) : null),
+            h('span', { class: 'money' }, formatYen(x.pay)))))),
+      ...(up && up.pay > 0 && light
+        ? [h('section', { class: 'card' }, h('h2', null, 'ほかのローンと合わせると'), h('ul', { class: 'plan-sum' },
+            h('li', null, h('span', null, '住宅ローン'), h('span', { class: 'money' }, sign(up.pay))),
+            h('li', null, h('span', null, 'それまでに終わるローン'), h('span', { class: 'money' }, sign(-light))),
+            h('li', { class: 'main' }, h('span', null, '差し引き（月）'), h('span', { class: 'money' }, sign(up.pay - light)))))]
+        : []),
+      h('section', { class: 'card' }, h('h2', null, '残りの利息'), h('ul', { class: 'plan-sum' },
+        h('li', { class: 'main' }, h('span', null, '合計'), h('span', { class: 'money' }, `${Math.round(s.interest / 1e4)}万円`)),
+        Math.abs(diff) >= 5000 ? h('li', null, h('span', null, '今のままと比べて'), h('span', { class: 'money' }, `${diff < 0 ? '−' : '+'}${Math.round(Math.abs(diff) / 1e4)}万円`)) : null)),
+    );
+  };
+  fill();
+  draw();
+  return [
+    h('section', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', null, loan.name), h('button', { class: 'small', onclick: () => houseSheet(ctx, id, loan) }, '登録を変える')),
+      h('p', { class: 'hint' }, `今は月${formatYen(loan.amount)}・金利${house.rate}%`),
+      h('div', { class: 'seg wide', role: 'group', 'aria-label': '金利の上がり方' }, buttons),
+      h('details', { class: 'table-toggle' }, h('summary', null, '金利を自分で入れる'), h('div', { class: 'house-rates' }, reviews.map((m, i) => h('label', { class: 'field' }, `${year(m)}から（%）`, inputs[i]))))),
+    out,
+    h('p', { class: 'hint' }, '返済額は5年ごとに見直し、金利もそのときに変わるものとした目安です。'),
+  ];
 }
 
 /** 固定費の推移で見る月数 */
@@ -2404,6 +2555,10 @@ function fixed(ctx) {
   const view = params.get('v') ?? '';
   const tabs = h('div', { class: 'seg wide', role: 'group', 'aria-label': '固定費の種類' }, [['', '全体'], ['subs', 'サブスク'], ['loans', 'ローン']].map(([k, label]) => h('button', { class: k === view ? 'on' : null, 'aria-pressed': String(k === view), onclick: () => ctx.go('fixed', k ? { v: k } : {}) }, label)));
   if (view === 'subs') return h('div', { class: 'stack' }, spendTabs(ctx, 'fixed'), tabs, subsView(ctx));
+  const homeId = params.get('id') ?? '';
+  const home = view === 'loans' ? loanList(ctx.state.user).find(([id]) => id === homeId)?.[1] : undefined;
+  const house = houseOf(home?.house);
+  if (home && house) return h('div', { class: 'stack' }, spendTabs(ctx, 'fixed'), tabs, houseView(ctx, homeId, home, house));
   if (view === 'loans') return h('div', { class: 'stack' }, spendTabs(ctx, 'fixed'), tabs, loansView(ctx));
   const ps = Number(params.get('span'));
   if (ps === 12 || ps === 24) fixedSpan = ps;

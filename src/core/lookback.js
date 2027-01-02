@@ -379,7 +379,7 @@ const ENDED_MIN = 30000;
  * 黒字までのペース。11月分までそろったら来年の、それまでは今年の黒字を目指す。
  * 比べる元（base）は、今年なら前の年、来年なら直近12か月。1年分の記録がなければ null。
  * @param {Ledger} L @param {Tx[]} txs @param {Record<string, 'yes'>} [ended]  今年は払わない支出（元の年からだけ除く）
- * @param {import('./plans.js').PlanState & import('./subs.js').State} [plans]  大きな支払いの予定（元の年の同じ支払いと入れ替える）とローンの終わり
+ * @param {import('./plans.js').PlanState & import('./subs.js').State} [plans]  大きな支払いの予定（元の年の同じ支払いと入れ替える）とローンの増減
  */
 export function blackPace(L, txs, ended = {}, plans = {}) {
   const last = lastFullMonth(L);
@@ -394,7 +394,8 @@ export function blackPace(L, txs, ended = {}, plans = {}) {
   const base = net(txs, r);
   const months = next ? 0 : n;
   const plan = planEffect(plans, txs, r, target, months);
-  plan.left -= loanEffect(plans, target, months);
+  const loanShift = loanEffect(plans, target, months + 1, 12);
+  plan.left -= loanShift;
   const list = txs.filter((t) => !(ended[t.id] === 'yes' && t.date <= r.to) && !plan.replaced(t));
   const left = 12 - months;
   // 残りの月が元の年と同じだった場合の年間収支
@@ -410,7 +411,8 @@ export function blackPace(L, txs, ended = {}, plans = {}) {
     const names = new Set(lateAccounts(txs, prev, L.newAccounts).map((a) => a.account));
     // 予定の支払いは、月ごとのぶれになるので伸びには入れない
     const old = list.filter((t) => (t.source !== 'mf' || !names.has(t.account)) && !plan.lump(t));
-    const gain = (net(old, cur) - net(old, span(prev, 1, months))) / months;
+    // ローンの増減は残りの月に別に入れてあるので、伸びからは除く（二重に数えない）
+    const gain = (net(old, cur) - net(old, span(prev, 1, months)) - loanEffect(plans, target, 1, months)) / months;
     // 1〜2か月分だけで1年を見通すとぶれるので、3か月分そろってから伸びを延ばす
     forecast = months >= 3 ? same + gain * left : same;
   }
@@ -430,7 +432,7 @@ export function blackPace(L, txs, ended = {}, plans = {}) {
     progress: forecast >= 0 ? 1 : base < 0 ? Math.max(0, (forecast - base) / -base) : 0,
     // 大きな支払いの予定と「今年はない」を反映して、どれだけ変わるか（＋は良くなる）
     shift: same - raw,
-    loanShift: loanEffect(plans, target, months),
+    loanShift,
     ended: { count: marked.length, total: marked.reduce((a, t) => a + expenseOf(t), 0) },
     // 毎月のように出ていく支出は候補にしない
     candidates: inBase.filter((t) => ended[t.id] === 'yes' || (expenseOf(t) >= ENDED_MIN && (seen.get(fixedKeyOf(t))?.size ?? 0) <= 3)).sort((a, b) => expenseOf(b) - expenseOf(a)).slice(0, 30),

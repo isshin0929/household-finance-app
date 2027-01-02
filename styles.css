@@ -888,3 +888,15 @@ button.row-link { width: 100%; padding: 4px 0 0; border: 0; border-top: 1px soli
 .two-col select[hidden] { display: none; }
 .plan-sum .money { text-align: right; }
 .plan-sum .money .sum { display: block; color: var(--text-secondary); font-size: 0.8125rem; font-weight: 400; }
+
+/* 住宅ローンの試算 */
+.house-bars { display: grid; gap: 12px; margin: 16px 0 0; padding: 0; list-style: none; }
+.house-bars li { display: grid; grid-template-columns: 4em 1fr auto; align-items: center; gap: 10px; }
+.house-bars small { display: block; color: var(--text-secondary); font-size: 0.8125rem; }
+.house-bars .money { color: var(--text-primary); }
+.house-track { display: flex; gap: 2px; height: 14px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+.house-track i { display: block; height: 100%; background: var(--now); opacity: 0.45; }
+.house-track i.more-part { background: var(--neg); opacity: 1; }
+.house-result .big-number small:first-child { margin: 0 6px 0 0; }
+.house-rates input { width: 100%; min-width: 0; }
+.house-rates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
